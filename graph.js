@@ -1,15 +1,19 @@
-// Vrstva Microsoft Graphu: složka Payments na OneDrivu podle sdíleného odkazu.
+// Vrstva Microsoft Graphu: složka Cashky na OneDrivu podle sdíleného odkazu.
 // Běží v prohlížeči i pod Node (testy proti mocku), jen fetch a nic dalšího.
 //
 // Zásady:
 // - existující soubor se přepisuje jen s If-Match (eTag z chvíle stažení): když ho mezitím
 //   někdo změnil, Graph vrátí 412 a nic se nezapíše,
 // - nový soubor se zakládá s conflictBehavior=fail: když už existuje, 409 a nic se nepřepíše,
-// - zámek běhu vystupy/web.zamek se zakládá stejně (druhé založení selže).
+// - zámek běhu vystupy/web.zamek se zakládá stejně (druhé založení selže),
+// - stránka, která zámek drží, ho každé 3 minuty obnoví (nový čas „kdy“), takže zámek,
+//   který se 15 minut neobnovil, patří zavřené nebo spadlé stránce a smí se převzít.
 
 export const ZAMEK = "vystupy/web.zamek";
-// Zámek starší než tohle smí převzít jiný uživatel (stránka se zavřela uprostřed běhu).
-export const ZAMEK_PLATI_MS = 2 * 60 * 60 * 1000;
+// Zámek neobnovený déle než tohle smí převzít kdokoli (stránka se zavřela uprostřed běhu).
+export const ZAMEK_PLATI_MS = 15 * 60 * 1000;
+export const ZAMEK_OBNOVA_MS = 3 * 60 * 1000;
+export const ZAMEK_PLATI_MINUT = ZAMEK_PLATI_MS / 60000;
 
 export class Chyba extends Error {
   constructor(zprava, { status = 0, kod = "", info = null } = {}) {
@@ -40,7 +44,7 @@ export function vytvorKlienta(cfg) {
     if (!r.ok) {
       const kod = j?.error?.code || "";
       if (r.status === 401) throw new Chyba("Přihlášení vypršelo. Obnov stránku a přihlas se znovu.", { status: 401, kod });
-      if (r.status === 403) throw new Chyba("Ke složce Payments nemáš přístup. Požádej Jiřího o sdílení.", { status: 403, kod });
+      if (r.status === 403) throw new Chyba("Ke složce nemáš přístup. Požádej toho, kdo ji spravuje, o sdílení s právem upravovat.", { status: 403, kod });
       if (r.status === 404) throw new Chyba("Soubor nebo složka nebyla nalezena.", { status: 404, kod });
       if (r.status === 409) throw new Chyba("Soubor už existuje, nic jsem nepřepsal.", { status: 409, kod: "existuje" });
       if (r.status === 412) throw new Chyba("Soubor mezitím někdo změnil, nic jsem nezapsal.", { status: 412, kod: "zmeneno" });
@@ -73,12 +77,12 @@ export function kodOdkazu(odkaz) {
   return "u!" + b.replace(/=+$/, "").replace(/\//g, "_").replace(/\+/g, "-");
 }
 
-/** Najde složku podle sdíleného odkazu („Kopírovat odkaz“ u složky Payments). */
+/** Najde složku podle sdíleného odkazu („Kopírovat odkaz“ u složky Cashky). */
 export async function otevriSlozku(k, odkaz) {
   if (!/^https:\/\/|^http:\/\/127\.0\.0\.1|^http:\/\/localhost/.test(odkaz || ""))
     throw new Chyba("Tohle nevypadá jako odkaz na složku z OneDrivu.", { kod: "odkaz" });
   const p = await k.get(`/shares/${kodOdkazu(odkaz)}/driveItem?$select=id,name,folder,parentReference,webUrl`);
-  if (!p.folder) throw new Chyba("Odkaz vede na soubor, ne na složku. Zkopíruj odkaz na celou složku Payments.", { kod: "odkaz" });
+  if (!p.folder) throw new Chyba("Odkaz vede na soubor, ne na složku. Zkopíruj odkaz na celou složku Cashky.", { kod: "odkaz" });
   return { k, disk: p.parentReference.driveId, koren: p.id, nazev: p.name, webUrl: p.webUrl || "" };
 }
 
@@ -164,7 +168,8 @@ export async function ctiZamek(s) {
   if (!p) return null;
   let info = {};
   try { info = JSON.parse(bajtyNaText(await stahni(s, p))); } catch (e) { /* poškozený zámek */ }
-  return { polozka: p, kdo: info.kdo || p.kdo || "neznámo", kdy: info.kdy || p.zmeneno, proc: info.proc || "" };
+  const kdy = info.kdy || p.zmeneno;
+  return { polozka: p, kdo: info.kdo || p.kdo || "neznámo", kdy, od: info.od || kdy, proc: info.proc || "" };
 }
 
 /**
@@ -174,13 +179,13 @@ export async function ctiZamek(s) {
 export async function zamkni(s, kdo, proc, ted = new Date()) {
   const obsah = textNaBajty(JSON.stringify({ kdo, proc, kdy: ted.toISOString() }));
   try {
-    return { polozka: await nahrajNovy(s, ZAMEK, obsah), kdo, kdy: ted.toISOString() };
+    return { polozka: await nahrajNovy(s, ZAMEK, obsah), kdo, proc, kdy: ted.toISOString(), od: ted.toISOString() };
   } catch (e) {
     if (e.kod !== "existuje") throw e;
     const z = await ctiZamek(s);
     if (!z) return zamkni(s, kdo, proc, ted);  // mezitím zmizel
     const stary = ted - new Date(z.kdy) > ZAMEK_PLATI_MS;
-    throw new Chyba(`Složku teď používá ${z.kdo} (${z.proc || "běh"}, od ${new Date(z.kdy).toLocaleString("cs-CZ")}).`,
+    throw new Chyba(`Složku teď používá ${z.kdo} (${z.proc || "běh"}, od ${new Date(z.od).toLocaleString("cs-CZ")}).`,
       { kod: "zamceno", info: { ...z, stary } });
   }
 }
@@ -188,7 +193,57 @@ export async function zamkni(s, kdo, proc, ted = new Date()) {
 /** Převezme starý zámek (If-Match na jeho eTag: když se mezitím změnil, selže). */
 export async function prevezmiZamek(s, stary, kdo, proc, ted = new Date()) {
   const obsah = textNaBajty(JSON.stringify({ kdo, proc, kdy: ted.toISOString(), prevzato_od: stary.kdo }));
-  return { polozka: await prepis(s, stary.polozka, obsah), kdo, kdy: ted.toISOString() };
+  return { polozka: await prepis(s, stary.polozka, obsah), kdo, proc, kdy: ted.toISOString(), od: ted.toISOString() };
+}
+
+/**
+ * Obnoví vlastní zámek (nový čas „kdy“, If-Match na jeho eTag). Když ho mezitím někdo
+ * převzal nebo smazal, Chyba kod "zamek-ztracen".
+ */
+export async function obnovZamek(s, zamek, ted = new Date()) {
+  const obsah = textNaBajty(JSON.stringify({ kdo: zamek.kdo, proc: zamek.proc || "", kdy: ted.toISOString(), od: zamek.od || zamek.kdy }));
+  try { zamek.polozka = await prepis(s, zamek.polozka, obsah); }
+  catch (e) {
+    if (e.kod === "zmeneno" || e.status === 404)
+      throw new Chyba("Během běhu někdo převzal zámek složky. Nic jsem nezapsal.", { kod: "zamek-ztracen" });
+    throw e;
+  }
+  zamek.kdy = ted.toISOString();
+  return zamek;
+}
+
+/**
+ * Hlídač zámku po dobu dlouhé práce: každých `kazdych` ms zámek obnoví. Obnova a kontroly
+ * zámku jdou jedna po druhé (fronta), ať se kontrola eTagu nepotká s rozepsanou obnovou.
+ * Výpadek sítě při obnově se zkusí příště; ztracený zámek se ohlásí v další kontrole.
+ * `over()` se volá před každým zápisem: když zámek nebyl potvrzený déle než `overMs`
+ * (třeba po uspání počítače), ověří ho u Graphu, ať se nepíše pod cizím zámkem.
+ */
+export function hlidejZamek(s, zamek, kazdych = ZAMEK_OBNOVA_MS, overMs = Math.min(2 * kazdych, 5 * 60 * 1000)) {
+  let fronta = Promise.resolve(), ztracen = null, konec = false, potvrzeno = Date.now();
+  const zarad = fn => { const p = fronta.then(fn); fronta = p.catch(() => {}); return p; };
+  const ztrata = () => new Chyba("Během běhu někdo převzal zámek složky. Nic dalšího jsem nezapsal.", { kod: "zamek-ztracen" });
+  const t = setInterval(() => zarad(async () => {
+    if (konec || ztracen) return;
+    try { await obnovZamek(s, zamek); potvrzeno = Date.now(); }
+    catch (e) { if (e.kod === "zamek-ztracen") ztracen = e; }
+  }), kazdych);
+  const zkontroluj = async () => {
+    if (ztracen) throw ztracen;
+    const ted = await metadata(s, ZAMEK);
+    if (!ted || ted.eTag !== zamek.polozka.eTag) { ztracen = ztrata(); throw ztracen; }
+    potvrzeno = Date.now();
+  };
+  return {
+    vFronte: fn => zarad(async () => { if (ztracen) throw ztracen; return fn(); }),
+    zkontroluj: () => zarad(zkontroluj),
+    over: () => zarad(async () => {
+      if (ztracen) throw ztracen;
+      if (Date.now() - potvrzeno >= overMs) await zkontroluj();
+    }),
+    async zastav() { konec = true; clearInterval(t); await fronta; },
+    get ztracen() { return ztracen; },
+  };
 }
 
 /** Uvolní vlastní zámek; cizí (jiný eTag) nechá být. */

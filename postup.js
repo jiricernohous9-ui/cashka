@@ -1,8 +1,9 @@
 // Postupy první obrazovky bez DOM (testují se pod Node proti mocku):
 // stav složky, nahrání výpisu a výkazu, běh měsíce obědů, výstupy ke stažení.
 // Každý zápis do složky jde pod zámkem vystupy/web.zamek a zámek se vždy uvolní.
+// Zápis běhu jde pod deníkem: přerušený běh se vrací vratPredBehem.
 import * as g from "./graph.js";
-import { planZapisu, preskocit, stahniVstupy, zapis } from "./synchronizace.js";
+import { DENIK, ZALOHA, ctiDenik, planZapisu, preskocit, smazZalohu, stahniVstupy, vratPodleDeniku, zapis } from "./synchronizace.js";
 
 export const MESICE = ["září", "říjen", "listopad", "prosinec", "leden",
   "únor", "březen", "duben", "květen", "červen"];
@@ -34,7 +35,8 @@ export async function nactiStav(s) {
   });
   const zamek = strom.has(g.ZAMEK) ? await g.ctiZamek(s) : null;
   if (zamek) zamek.stary = Date.now() - new Date(zamek.kdy) > g.ZAMEK_PLATI_MS;
-  return { strom, zapsane, aktualni, vystupy, zamek };
+  const denik = await ctiDenik(s, strom.get(DENIK));
+  return { strom, zapsane, aktualni, vystupy, zamek, denik };
 }
 
 /** Měsíc, který je na řadě: první nezapsaný. */
@@ -53,16 +55,20 @@ export function overVstupy({ vypis, vykaz }) {
   return chyby;
 }
 
-async function podZamkem(s, kdo, proc, fn) {
-  const zamek = await g.zamkni(s, kdo, proc);
+const ROZEPSANO = "Ve složce je přerušený běh. Nejdřív ho vrať tlačítkem „Vrátit do stavu před během“.";
+
+async function podZamkem(s, kdo, proc, fn, { obnovaMs, overMs, stary = null } = {}) {
+  const zamek = stary ? await g.prevezmiZamek(s, stary, kdo, proc) : await g.zamkni(s, kdo, proc);
+  const hlidac = g.hlidejZamek(s, zamek, obnovaMs ?? g.ZAMEK_OBNOVA_MS, overMs);
   let vysl;
-  try { vysl = await fn(zamek); }
-  catch (e) { await g.odemkni(s, zamek).catch(() => {}); throw e; }
+  try { vysl = await fn(zamek, hlidac); }
+  catch (e) { await hlidac.zastav(); await g.odemkni(s, zamek).catch(() => {}); throw e; }
+  await hlidac.zastav();
   // Po úspěchu se neuvolněný zámek musí ohlásit: jinak by složka zůstala zamčená a nikdo
   // by nevěděl proč. Cizí zámek (jiný eTag) odemkni() nechá být a vrátí false.
   try { await g.odemkni(s, zamek); }
   catch (e) {
-    throw new g.Chyba(`Hotovo, ale zámek složky se nepodařilo uvolnit (${e.message}). Dej Obnovit; když zůstane, za 2 hodiny ho půjde převzít.`,
+    throw new g.Chyba(`Hotovo, ale zámek složky se nepodařilo uvolnit (${e.message}). Dej Obnovit; když zůstane, za ${g.ZAMEK_PLATI_MINUT} minut ho půjde převzít.`,
       { kod: "odemknuti", info: { vysl } });
   }
   return vysl;
@@ -73,7 +79,8 @@ export async function nahrajVstupy(s, kdo, soubory) {
   const chyby = overVstupy(soubory);
   if (chyby.length) throw new g.Chyba(chyby.join(" "), { kod: "vstupy" });
   return podZamkem(s, kdo, "nahrání vstupů", async () => {
-    const { aktualni } = await nactiStav(s);
+    const { aktualni, denik } = await nactiStav(s);
+    if (denik) throw new g.Chyba(ROZEPSANO, { kod: "rozepsano" });
     if (soubory.vypis && aktualni.vypis.length)
       throw new g.Chyba(`Ve vstupy/aktualni už je výpis (${aktualni.vypis.join(", ")}). Nejdřív spusť měsíc, nebo ho odeber v OneDrivu.`, { kod: "aktualni" });
     if (soubory.vykaz && aktualni.vykaz.length)
@@ -91,25 +98,34 @@ export async function nahrajVstupy(s, kdo, soubory) {
  * Běh měsíce obědů: zámek, stažení vstupů a stavu, Python (spustPython), zápis změn.
  * spustPython(soubory, mesic, drziZamek) → {vystup, chyba, zmenene, nove, zmizele}
  */
-export async function spustMesic(s, kdo, mesic, spustPython, hlas = () => {}) {
+export async function spustMesic(s, kdo, mesic, spustPython, hlas = () => {}, { obnovaMs, overMs } = {}) {
   if (!MESICE.includes(mesic)) throw new g.Chyba(`Neznámý měsíc ${mesic}.`, { kod: "mesic" });
-  return podZamkem(s, kdo, `obědy ${mesic}`, async zamek => {
+  return podZamkem(s, kdo, `obědy ${mesic}`, async (zamek, hlidac) => {
     hlas("Čtu složku");
     const strom = await g.seznam(s, { preskoc: preskocit });
+    if (strom.has(DENIK)) throw new g.Chyba(ROZEPSANO, { kod: "rozepsano" });
     const { soubory, polozky } = await stahniVstupy(s, strom, hlas);
     hlas(`Počítám ${mesic}`);
     const v = await spustPython(soubory, mesic, true);
     if (v.chyba) return { vystup: v.vystup, chyba: v.chyba, zapsano: [], smazano: [], vystupy: {} };
-    const ted = await g.metadata(s, g.ZAMEK);
-    if (!ted || ted.eTag !== zamek.polozka.eTag)
-      throw new g.Chyba("Během běhu někdo převzal zámek složky. Nic jsem nezapsal.", { kod: "zamek-ztracen" });
+    await hlidac.zkontroluj();
+    // Zbytek zálohy z dřívějšího běhu (deník už smazaný, záloha ne) by bránil nové záloze.
+    if (strom.has(ZALOHA)) await smazZalohu(s);
     const plan = planZapisu(v, polozky, strom);
-    const { zapsano, smazano } = await zapis(s, plan, v, polozky, hlas);
+    const { zapsano, smazano } = await zapis(s, plan, v, polozky, hlas, { puvodni: soubory, denik: { kdo, mesic }, strom, pred: () => hlidac.over() });
     const predpona = `vystupy/${mesic}/`;
     const vystupy = Object.fromEntries(Object.entries(v.nove).filter(([r]) => r.startsWith(predpona))
       .map(([r, d]) => [r.slice(predpona.length), d]));
     return { vystup: v.vystup, chyba: null, zapsano, smazano, vystupy };
-  });
+  }, { obnovaMs, overMs });
+}
+
+/**
+ * Vrátí složku do stavu před přerušeným během (podle deníku). `stary` = starý zámek
+ * zavřené stránky, který se má převzít (jen když se 15 minut neobnovil).
+ */
+export async function vratPredBehem(s, kdo, hlas = () => {}, { stary = null } = {}) {
+  return podZamkem(s, kdo, "vrácení přerušeného běhu", (z, hlidac) => vratPodleDeniku(s, hlas, () => hlidac.over()), { stary });
 }
 
 /** Soubory výstupů měsíce ze složky: {cesta v měsíci: data}. */

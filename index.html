@@ -42,6 +42,8 @@
   table.mesice { border-collapse:collapse; width:100%; }
   table.mesice td { border-bottom:1px solid var(--line); padding:6px 8px; }
   table.mesice td.c { text-align:right; color:var(--muted); font-size:12.5px; }
+  .preruseno { border:1px solid #e3b38f; background:#fdf5ee; border-radius:8px; padding:12px 16px; margin:0 0 12px; }
+  .preruseno p { margin:0 0 8px; }
   .prubeh { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--ink); color:#fff; padding:9px 16px; border-radius:6px; font-size:13px; z-index:20; }
   .stav-stranky { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:#fff; color:var(--muted); font-size:15px; z-index:50; padding:24px; text-align:center; white-space:pre-wrap; }
   .stav-stranky.chyba { color:var(--bad); }
@@ -59,8 +61,8 @@
 
 <main>
   <section id="vOdkaz" hidden>
-    <h2>Složka Payments</h2>
-    <p class="popis">Vlož odkaz na složku Payments (v OneDrivu u složky „Kopírovat odkaz“). Stránka si ho v tomhle prohlížeči zapamatuje.</p>
+    <h2>Složka Cashky</h2>
+    <p class="popis">Vlož odkaz na složku Cashky (v OneDrivu u složky „Kopírovat odkaz“). Stránka si ho v tomhle prohlížeči zapamatuje.</p>
     <div class="radek">
       <label>Odkaz na složku<input type="url" id="odkaz" placeholder="https://gmvvcz-my.sharepoint.com/…" autocomplete="off"></label>
       <button class="hl" type="button" id="ulozOdkaz">Otevřít složku</button>
@@ -70,6 +72,11 @@
 
   <section id="vPrace" hidden>
     <h2>Stav složky</h2>
+    <div class="preruseno" id="vPreruseno" hidden role="alert">
+      <p id="prerusenoText"></p>
+      <button class="hl" type="button" id="vratit">Vrátit do stavu před během</button>
+      <p class="zprava" id="vratitZprava" role="status"></p>
+    </div>
     <div class="karta">
       <dl class="stav">
         <dt>Složka</dt><dd><span id="sNazev"></span> <button class="ved male" type="button" id="obnovit">Obnovit</button> <button class="ved male" type="button" id="jinaSlozka">Jiná složka</button></dd>
@@ -99,7 +106,7 @@
     <pre class="vystup" id="behVystup" hidden></pre>
 
     <h2><span class="krok">3</span>Stáhnout výstupy</h2>
-    <p class="popis">Kartičky, koncepty mailů a tabulky měsíce jako jeden zip. Ve složce Payments zůstávají i tak.</p>
+    <p class="popis">Kartičky, koncepty mailů a tabulky měsíce jako jeden zip. Ve složce na OneDrivu zůstávají i tak.</p>
     <table class="mesice" id="vystupy"></table>
     <p class="zprava" id="vystupyZprava" role="status"></p>
   </section>

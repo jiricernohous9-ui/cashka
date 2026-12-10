@@ -138,6 +138,11 @@ def main(mesic: str | None = None) -> int:
         raise Chyba(f"Neznámý měsíc {mesic!r}. Použij jeden z: {', '.join(MESICE)}")
 
     evidence, pamet = nacti_stav_a_pamet()
+    # Zapsaný měsíc se hlásí hned, ne až po kontrole vstupů (jinak by opakovaný běh
+    # bez nového výpisu hlásil „chybí bankovní výpis“, i když jde o dvojí zápis).
+    if mesic is not None and mesic in evidence.zapsane_mesice:
+        raise Chyba(f"Měsíc {mesic} už je zapsaný. Dvojí zápis by započetl "
+                    f"platby dvakrát; pokud ho chceš přepsat, obnov zálohu stavu.")
 
     try:
         soubor_registru = registr_mod.exporty(REGISTR)

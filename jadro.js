@@ -53,19 +53,22 @@ def spust_obedy(mesic, drzi_zamek):
     with redirect_stdout(vystup), redirect_stderr(vystup):
         try:
             import spust
-            print("Obědy GMVV, měsíční běh (stránka)")
+            print("Cashka, měsíční běh obědů")
             spust.main(mesic)
         except Chyba as e:
             chyba = str(e)
         except Exception:
             chyba = "Program spadl:\\n" + traceback.format_exc()
     po = _otisky()
+    # Program je psaný pro Windows (vstupy\\anketa), stránka ukazuje cesty s lomítky.
+    vypsano = vystup.getvalue().replace("\\\\", "/")
     if chyba:
+        chyba = chyba.replace("\\\\", "/")
         # Chybou zastavený běh nezapisuje nic: ani to, co stihl rozdělat.
-        return {"vystup": vystup.getvalue(), "chyba": chyba,
+        return {"vystup": vypsano, "chyba": chyba,
                 "zmenene": {}, "nove": {}, "zmizele": []}
     return {
-        "vystup": vystup.getvalue(), "chyba": None,
+        "vystup": vypsano, "chyba": None,
         "zmenene": {r: _cti(r) for r in po if r in pred and po[r] != pred[r]},
         "nove": {r: _cti(r) for r in po if r not in pred},
         "zmizele": [r for r in pred if r not in po],
