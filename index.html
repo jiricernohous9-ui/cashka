@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://login.microsoftonline.com https://graph.microsoft.com https://*.sharepoint.com; frame-src https://login.microsoftonline.com; base-uri 'self'; form-action 'none'">
+<!-- CSP: stránka smí komunikovat jen se svou adresou a s Microsoftem (přihlášení, Graph, stažení souborů z OneDrivu). Nic jiného prohlížeč nepustí. -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cashka</title>
+<style>
+  [hidden] { display:none !important; }
+  :root { --ink:#1d2228; --muted:#5f6a76; --line:#d9dee4; --soft:#f4f6f8; --accent:#1f5f8b; --accent-soft:#eef4f9; --ok:#2f6b3a; --warn:#a4501b; --bad:#a3262a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color:var(--ink); background:#fff; }
+  button, input, select { font:inherit; color:inherit; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .hl, .ved { padding:7px 14px; border-radius:6px; cursor:pointer; white-space:nowrap; }
+  .hl { border:1px solid var(--accent); background:var(--accent); color:#fff; }
+  .ved { border:1px solid #c3cad2; background:#fff; }
+  .hl:disabled, .ved:disabled { opacity:.45; cursor:default; }
+  .male { padding:4px 10px; font-size:12.5px; }
+
+  .appbar { display:flex; align-items:flex-end; gap:16px; padding:18px 28px 14px; border-bottom:1px solid var(--line); }
+  .appbar h1 { font-size:20px; margin:0 0 2px; font-weight:650; }
+  .meta { color:var(--muted); font-size:12.5px; }
+  .appbar .vpravo { margin-left:auto; display:flex; gap:8px; align-items:center; }
+  main { max-width:860px; padding:8px 28px 40px; }
+  h2 { font-size:15px; margin:22px 0 8px; font-weight:650; }
+  h2 .krok { display:inline-block; width:22px; height:22px; line-height:22px; text-align:center; border-radius:50%; background:var(--accent-soft); color:var(--accent); font-size:12.5px; margin-right:6px; }
+  .popis { font-size:13px; color:var(--muted); margin:0 0 10px; }
+  .karta { border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+  dl.stav { display:grid; grid-template-columns:150px 1fr; gap:6px 14px; margin:0; }
+  dl.stav dt { color:var(--muted); font-size:12.5px; padding-top:1px; }
+  dl.stav dd { margin:0; }
+  .ok { color:var(--ok); } .varuj { color:var(--warn); } .spatne { color:var(--bad); }
+  .radek { display:flex; gap:12px; align-items:end; flex-wrap:wrap; }
+  .radek label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); }
+  .radek input[type=file] { font-size:13px; color:var(--ink); }
+  .radek input[type=url] { width:520px; max-width:100%; padding:6px 8px; border:1px solid #c3cad2; border-radius:6px; }
+  select { padding:6px 8px; border:1px solid #c3cad2; border-radius:6px; background:#fff; }
+  .zprava { margin:10px 0 0; font-size:13px; min-height:1em; white-space:pre-wrap; }
+  pre.vystup { background:var(--soft); border:1px solid var(--line); border-radius:6px; padding:10px 12px; font-size:12px; line-height:1.4; max-height:340px; overflow:auto; white-space:pre-wrap; margin:10px 0 0; }
+  table.mesice { border-collapse:collapse; width:100%; }
+  table.mesice td { border-bottom:1px solid var(--line); padding:6px 8px; }
+  table.mesice td.c { text-align:right; color:var(--muted); font-size:12.5px; }
+  .prubeh { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--ink); color:#fff; padding:9px 16px; border-radius:6px; font-size:13px; z-index:20; }
+  .stav-stranky { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:#fff; color:var(--muted); font-size:15px; z-index:50; padding:24px; text-align:center; white-space:pre-wrap; }
+  .stav-stranky.chyba { color:var(--bad); }
+  footer { color:var(--muted); font-size:12px; padding:0 28px 30px; max-width:860px; }
+</style>
+</head>
+<body>
+<div class="appbar">
+  <div>
+    <h1>Cashka · obědy</h1>
+    <div class="meta" id="meta">Složka na OneDrivu, výpočet běží v tomhle prohlížeči.</div>
+  </div>
+  <div class="vpravo"><span class="meta" id="uzivatel"></span><button class="ved male" type="button" id="odhlasit" hidden>Odhlásit</button></div>
+</div>
+
+<main>
+  <section id="vOdkaz" hidden>
+    <h2>Složka Payments</h2>
+    <p class="popis">Vlož odkaz na složku Payments (v OneDrivu u složky „Kopírovat odkaz“). Stránka si ho v tomhle prohlížeči zapamatuje.</p>
+    <div class="radek">
+      <label>Odkaz na složku<input type="url" id="odkaz" placeholder="https://gmvvcz-my.sharepoint.com/…" autocomplete="off"></label>
+      <button class="hl" type="button" id="ulozOdkaz">Otevřít složku</button>
+    </div>
+    <p class="zprava spatne" id="odkazChyba" role="alert"></p>
+  </section>
+
+  <section id="vPrace" hidden>
+    <h2>Stav složky</h2>
+    <div class="karta">
+      <dl class="stav">
+        <dt>Složka</dt><dd><span id="sNazev"></span> <button class="ved male" type="button" id="obnovit">Obnovit</button> <button class="ved male" type="button" id="jinaSlozka">Jiná složka</button></dd>
+        <dt>Zapsané měsíce</dt><dd id="sZapsane"></dd>
+        <dt>Ke zpracování</dt><dd id="sAktualni"></dd>
+        <dt>Zámek</dt><dd><span id="sZamek"></span> <button class="ved male" type="button" id="prevzit" hidden>Převzít zámek</button></dd>
+        <dt>Program</dt><dd id="sProgram">načítá se…</dd>
+      </dl>
+    </div>
+
+    <h2><span class="krok">1</span>Nahrát výpis a výkaz</h2>
+    <p class="popis">Bankovní výpis za měsíc (.xlsx z George) a výkaz od jídelny (.xls). Nahrají se do vstupy/aktualni, nic se nepřepíše.</p>
+    <div class="radek">
+      <label>Výpis z banky (.xlsx)<input type="file" id="fVypis" accept=".xlsx"></label>
+      <label>Výkaz jídelny (.xls)<input type="file" id="fVykaz" accept=".xls"></label>
+      <button class="ved" type="button" id="nahrat" disabled>Nahrát</button>
+    </div>
+    <p class="zprava" id="nahratZprava" role="status"></p>
+
+    <h2><span class="krok">2</span>Spustit měsíc obědů</h2>
+    <p class="popis">Spáruje platby, zapíše měsíc do stavu roku, vyrobí kartičky a koncepty mailů. Nic neodesílá. Vstupy se přesunou do archivu.</p>
+    <div class="radek">
+      <label>Měsíc<select id="mesic"></select></label>
+      <button class="hl" type="button" id="spustit" disabled>Spustit</button>
+    </div>
+    <p class="zprava" id="behZprava" role="status"></p>
+    <pre class="vystup" id="behVystup" hidden></pre>
+
+    <h2><span class="krok">3</span>Stáhnout výstupy</h2>
+    <p class="popis">Kartičky, koncepty mailů a tabulky měsíce jako jeden zip. Ve složce Payments zůstávají i tak.</p>
+    <table class="mesice" id="vystupy"></table>
+    <p class="zprava" id="vystupyZprava" role="status"></p>
+  </section>
+</main>
+<footer>
+  <p id="rezim"></p>
+  <p id="verze"></p>
+</footer>
+<div class="prubeh" id="prubeh" hidden role="status"></div>
+<div class="stav-stranky" id="stavStranky" role="status">Načítám…</div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>
