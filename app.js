@@ -19,7 +19,7 @@ pracovnik.onmessage = ({ data }) => {
   const c = cekajici.get(data.id); cekajici.delete(data.id);
   if (data.chyba) c.chyba(new Error(data.chyba)); else c.ok(data.vysl);
 };
-pracovnik.onerror = e => { $("sProgram").textContent = "Python se nenačetl: " + (e.message || "chyba workeru"); $("sProgram").className = "spatne"; };
+pracovnik.onerror = e => { $("sProgram").textContent = "Python se nenačetl: " + (e.message || "chyba workeru"); $("sProgram").className = "spatne"; povolTlacitka(); };
 function python(prikaz, a = {}, prenos = []) {
   const id = dalsiId++;
   return new Promise((ok, chyba) => { cekajici.set(id, { ok, chyba }); pracovnik.postMessage({ id, prikaz, ...a }, prenos); });
@@ -57,7 +57,11 @@ function povolTlacitka() {
   if (ZANEPRAZDNENO) return;
   const rozepsano = !!STAV?.denik;
   $("nahrat").disabled = rozepsano || !($("fVypis").files.length || $("fVykaz").files.length);
-  $("spustit").disabled = rozepsano || !STAV || $("sProgram").dataset.pripraven !== "1";
+  const pripraven = $("sProgram").dataset.pripraven === "1";
+  $("spustit").disabled = rozepsano || !STAV || !pripraven;
+  // Vypnuté tlačítko musí říct proč, jinak klik propadne bez hlášky.
+  $("spustitProc").textContent = rozepsano ? "nejdřív vrať přerušený běh"
+    : !pripraven && $("sProgram").className !== "spatne" ? "čekám, až se načte Python…" : "";
   $("vratit").disabled = !rozepsano || !!STAV.denik.poskozeny || !!(STAV.zamek && !STAV.zamek.stary);
 }
 
@@ -109,9 +113,12 @@ async function nahrat() {
     const soubory = { vypis: await cteniSouboru($("fVypis")), vykaz: await cteniSouboru($("fVykaz")) };
     prubeh("Nahrávám");
     const nahrano = await nahrajVstupy(S, KDO, soubory);
-    zprava("nahratZprava", "Nahráno: " + nahrano.join(", "), "ok");
     $("fVypis").value = ""; $("fVykaz").value = "";
+    // Hlášku až po načtení stavu: dřív bylo Spustit ještě pár sekund vypnuté a klik propadl.
+    prubeh("Načítám stav složky");
     await obnov();
+    const a = STAV.aktualni, oba = a.vypis.length === 1 && a.vykaz.length === 1;
+    zprava("nahratZprava", "Nahráno: " + nahrano.join(", ") + (oba ? ". Můžeš spustit měsíc." : "."), "ok");
   } catch (e) { zprava("nahratZprava", e.message, "spatne"); await obnov().catch(() => {}); }
   finally { zaneprazdni(false); }
 }
@@ -200,7 +207,8 @@ async function start() {
   $("rezim").textContent = CFG.rezim === "test"
     ? "TESTOVACÍ režim: vymyšlená data přes mock Graphu, nic se neposílá do školního Microsoftu."
     : "Výpočet běží v tomhle prohlížeči. Data jdou jen mezi prohlížečem a školním OneDrivem.";
-  KLIENT = vytvorKlienta({ zaklad: CFG.zaklad, ziskejToken: uzivatel.token });
+  // Při opakování dočasné chyby Graphu ukázat, že se čeká (jinak to vypadá jako zaseknutí).
+  KLIENT = vytvorKlienta({ zaklad: CFG.zaklad, ziskejToken: uzivatel.token, hlasOpakovani: t => { if (ZANEPRAZDNENO) prubeh(t); } });
 
   $("fVypis").onchange = $("fVykaz").onchange = povolTlacitka;
   $("nahrat").onclick = nahrat;
@@ -220,7 +228,7 @@ async function start() {
   python("priprav").then(v => {
     $("sProgram").textContent = "Python připravený"; $("sProgram").className = "ok"; $("sProgram").dataset.pripraven = "1";
     $("verze").textContent = "Verze programu " + v.verze; prubeh(""); povolTlacitka();
-  }).catch(e => { $("sProgram").textContent = "Python se nenačetl: " + e.message; $("sProgram").className = "spatne"; });
+  }).catch(e => { $("sProgram").textContent = "Python se nenačetl: " + e.message; $("sProgram").className = "spatne"; povolTlacitka(); });
 
   const odkaz = localStorage.getItem(ULOZENY_ODKAZ);
   $("stavStranky").hidden = true;

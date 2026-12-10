@@ -7,7 +7,11 @@
 // - nový soubor se zakládá s conflictBehavior=fail: když už existuje, 409 a nic se nepřepíše,
 // - zámek běhu vystupy/web.zamek se zakládá stejně (druhé založení selže),
 // - stránka, která zámek drží, ho každé 3 minuty obnoví (nový čas „kdy“), takže zámek,
-//   který se 15 minut neobnovil, patří zavřené nebo spadlé stránce a smí se převzít.
+//   který se 15 minut neobnovil, patří zavřené nebo spadlé stránce a smí se převzít,
+// - dočasné chyby (429, 502, 503, 504, výpadek sítě) se několikrát zkusí znovu s čekáním
+//   (Retry-After, jinak rostoucí pauza). Zápis, který po dočasné chybě narazí na „už
+//   existuje“ nebo „mezitím změněno“, se mohl napoprvé přece provést: když je v souboru
+//   přesně náš obsah (velikost a SHA-256), je to úspěch, jinak skutečný konflikt.
 
 export const ZAMEK = "vystupy/web.zamek";
 // Zámek neobnovený déle než tohle smí převzít kdokoli (stránka se zavřela uprostřed běhu).
@@ -16,53 +20,116 @@ export const ZAMEK_OBNOVA_MS = 3 * 60 * 1000;
 export const ZAMEK_PLATI_MINUT = ZAMEK_PLATI_MS / 60000;
 
 export class Chyba extends Error {
-  constructor(zprava, { status = 0, kod = "", info = null } = {}) {
+  constructor(zprava, { status = 0, kod = "", info = null, poOpakovani = false } = {}) {
     super(zprava);
     this.status = status;
     this.kod = kod;
     this.info = info;
+    // Chyba přišla až na opakovaný pokus: předchozí pokus se mohl na serveru provést.
+    this.poOpakovani = poOpakovani;
   }
 }
 
-/** Klient Graphu: cfg.zaklad (…/v1.0), cfg.ziskejToken (async, v testu null). */
+/** Odpovědi, které stojí za to zkusit znovu (přetížení, výpadek brány, omezení počtu dotazů). */
+export const PRECHODNE = new Set([429, 502, 503, 504]);
+/** Kolikrát zkusit dotaz celkem a jak dlouho mezi pokusy čekat (asi minuta a půl celkem). */
+export const OPAKOVANI = { pokusu: 8, pauzaMs: 1000, maxPauzaMs: 30000, maxRetryAfterMs: 120000 };
+
+/** Pauza před dalším pokusem: Retry-After ze serveru, jinak 1, 2, 4, … s (s rozptylem). */
+export function pauzaPred(pokus, r, o = OPAKOVANI, nahoda = Math.random) {
+  const ra = (r?.headers?.get?.("Retry-After") || "").trim();
+  if (ra) {
+    const ms = /^\d+$/.test(ra) ? Number(ra) * 1000 : Date.parse(ra) - Date.now();
+    if (Number.isFinite(ms) && ms >= 0) return Math.min(ms, o.maxRetryAfterMs);
+  }
+  return Math.min(o.pauzaMs * 2 ** pokus, o.maxPauzaMs) * (0.8 + 0.4 * nahoda());
+}
+
+/** SHA-256 obsahu jako hex (prohlížeč i Node). */
+export async function otisk(data) {
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  return [...h].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Klient Graphu: cfg.zaklad (…/v1.0), cfg.ziskejToken (async, v testu null).
+ * Volitelně cfg.opakovani (jako OPAKOVANI), cfg.cekej(ms) (testy), cfg.hlasOpakovani(text).
+ * Zápisy berou volbu `pred` (async): volá se před každým opakovaným pokusem a smí ho
+ * zastavit výjimkou (ztracený zámek, jiný souběžný zápis už selhal).
+ */
 export function vytvorKlienta(cfg) {
-  async function volej(metoda, cesta, { telo, hlavicky = {}, surove = false } = {}) {
-    const h = { Accept: "application/json", ...hlavicky };
-    const token = cfg.ziskejToken ? await cfg.ziskejToken() : null;
-    if (token) h.Authorization = "Bearer " + token;
-    let body;
-    if (telo instanceof Uint8Array) { body = telo; h["Content-Type"] = "application/octet-stream"; }
-    else if (telo !== undefined) { body = JSON.stringify(telo); h["Content-Type"] = "application/json"; }
+  const o = { ...OPAKOVANI, ...(cfg.opakovani || {}) };
+  const cekej = cfg.cekej || (ms => new Promise(r => setTimeout(r, ms)));
+
+  // Pošle dotaz a přečte celou odpověď, při dočasné chybě znovu. `priprav()` vrací
+  // [url, init] (token se bere před každým pokusem; jeho chyba se neopakuje a jde dál).
+  // Vrací {r, telo, nejasne}: r = poslední odpověď (null = síť nejde ani po všech
+  // pokusech), telo = bajty odpovědi, nejasne = některý pokus mohl na serveru proběhnout.
+  async function sOpakovanim(priprav, pred = null) {
+    let nejasne = false;
+    for (let pokus = 0; ; pokus++) {
+      const [url, init] = await priprav();
+      // Kontrola až těsně před opakovaným odesláním (po čekání i po získání tokenu).
+      if (pokus > 0 && pred) await pred();
+      let r = null, telo = null;
+      try { r = await fetch(url, init); telo = new Uint8Array(await r.arrayBuffer()); }
+      catch (e) { r = null; }                 // síť, i když spadla až při čtení odpovědi
+      if (r && !PRECHODNE.has(r.status)) return { r, telo, nejasne };
+      if (pokus + 1 >= o.pokusu) return { r, telo, nejasne };
+      nejasne = true;
+      const ms = pauzaPred(pokus, r, o);
+      cfg.hlasOpakovani?.(`Školní Microsoft ${r ? "odpověděl " + r.status : "neodpovídá"}, zkouším to znovu za ${Math.max(1, Math.round(ms / 1000))} s (pokus ${pokus + 2} z ${o.pokusu})`);
+      await cekej(ms);
+    }
+  }
+
+  async function volej(metoda, cesta, { telo, hlavicky = {}, surove = false, pred = null } = {}) {
     const url = /^https?:/.test(cesta) ? cesta : cfg.zaklad + cesta;
-    let r;
-    try { r = await fetch(url, { method: metoda, headers: h, body }); }
-    catch (e) { throw new Chyba("Nepodařilo se spojit se školním Microsoftem (síť). Zkus to znovu.", { kod: "sit" }); }
-    if (r.ok && surove) return new Uint8Array(await r.arrayBuffer());
+    let body, typ;
+    if (telo instanceof Uint8Array) { body = telo; typ = "application/octet-stream"; }
+    else if (telo !== undefined) { body = JSON.stringify(telo); typ = "application/json"; }
+    const { r, telo: odpoved, nejasne } = await sOpakovanim(async () => {
+      const h = { Accept: "application/json", ...hlavicky };
+      const token = cfg.ziskejToken ? await cfg.ziskejToken() : null;
+      if (token) h.Authorization = "Bearer " + token;
+      if (typ) h["Content-Type"] = typ;
+      return [url, { method: metoda, headers: h, body }];
+    }, pred);
+    const po = { poOpakovani: nejasne };
+    if (!r) throw new Chyba("Nepodařilo se spojit se školním Microsoftem (síť). Zkus to znovu.", { kod: "sit", ...po });
+    if (r.ok && surove) return odpoved;
     if (r.status === 204) return null;
     let j = null;
-    try { j = await r.json(); } catch (e) { /* prázdná odpověď */ }
+    try { j = odpoved.length ? JSON.parse(new TextDecoder().decode(odpoved)) : null; } catch (e) { /* není JSON */ }
     if (!r.ok) {
       const kod = j?.error?.code || "";
-      if (r.status === 401) throw new Chyba("Přihlášení vypršelo. Obnov stránku a přihlas se znovu.", { status: 401, kod });
-      if (r.status === 403) throw new Chyba("Ke složce nemáš přístup. Požádej toho, kdo ji spravuje, o sdílení s právem upravovat.", { status: 403, kod });
-      if (r.status === 404) throw new Chyba("Soubor nebo složka nebyla nalezena.", { status: 404, kod });
-      if (r.status === 409) throw new Chyba("Soubor už existuje, nic jsem nepřepsal.", { status: 409, kod: "existuje" });
-      if (r.status === 412) throw new Chyba("Soubor mezitím někdo změnil, nic jsem nezapsal.", { status: 412, kod: "zmeneno" });
-      if (r.status === 423) throw new Chyba("Soubor má někdo otevřený (zamčený v Excelu). Zavři ho a zkus to znovu.", { status: 423, kod: "otevreny" });
-      throw new Chyba(`Školní Microsoft odpověděl chybou ${r.status}${kod ? " (" + kod + ")" : ""}.`, { status: r.status, kod });
+      if (r.status === 401) throw new Chyba("Přihlášení vypršelo. Obnov stránku a přihlas se znovu.", { status: 401, kod, ...po });
+      if (r.status === 403) throw new Chyba("Ke složce nemáš přístup. Požádej toho, kdo ji spravuje, o sdílení s právem upravovat.", { status: 403, kod, ...po });
+      if (r.status === 404) throw new Chyba("Soubor nebo složka nebyla nalezena.", { status: 404, kod, ...po });
+      if (r.status === 409) throw new Chyba("Soubor už existuje, nic jsem nepřepsal.", { status: 409, kod: "existuje", ...po });
+      if (r.status === 412) throw new Chyba("Soubor mezitím někdo změnil, nic jsem nezapsal.", { status: 412, kod: "zmeneno", ...po });
+      if (r.status === 423) throw new Chyba("Soubor má někdo otevřený (zamčený v Excelu). Zavři ho a zkus to znovu.", { status: 423, kod: "otevreny", ...po });
+      if (PRECHODNE.has(r.status))
+        throw new Chyba(`Školní Microsoft je přetížený (${r.status}) ani po ${o.pokusu} pokusech.`, { status: r.status, kod: "pretizeno", ...po });
+      throw new Chyba(`Školní Microsoft odpověděl chybou ${r.status}${kod ? " (" + kod + ")" : ""}.`, { status: r.status, kod, ...po });
     }
+    // Úspěch bez čitelného těla (ztracená odpověď u zápisu) jako síťová chyba po zápisu.
+    if (j === null && metoda !== "DELETE")
+      throw new Chyba("Školní Microsoft nevrátil čitelnou odpověď. Zkus to znovu.", { kod: "sit", poOpakovani: true });
     return j;
   }
   return {
+    cekej,
     get: (c, o) => volej("GET", c, o),
     put: (c, telo, o = {}) => volej("PUT", c, { ...o, telo }),
     del: (c, o) => volej("DELETE", c, o),
     stahniUrl: async url => {
       // downloadUrl je předem podepsaná adresa: bez tokenu, jinak ji SharePoint odmítne.
-      let r;
-      try { r = await fetch(url); } catch (e) { throw new Chyba("Stažení souboru selhalo (síť).", { kod: "sit" }); }
+      const { r, telo } = await sOpakovanim(async () => [url, {}]);
+      if (!r) throw new Chyba("Stažení souboru selhalo (síť).", { kod: "sit" });
+      if (PRECHODNE.has(r.status)) throw new Chyba(`Stažení souboru selhalo, školní Microsoft je přetížený (${r.status}).`, { status: r.status, kod: "pretizeno" });
       if (!r.ok) throw new Chyba(`Stažení souboru selhalo (${r.status}).`, { status: r.status });
-      return new Uint8Array(await r.arrayBuffer());
+      return telo;
     },
   };
 }
@@ -96,11 +163,19 @@ function polozka(p, rel) {
 
 /**
  * Celý strom složky: Map rel → položka. `preskoc(rel)` vynechá podsložku i s obsahem
- * (třeba vystupy/_stare), ať se nečtou stovky starých souborů.
+ * (třeba vystupy/_stare), ať se nečtou stovky starých souborů. `od` = vypsat jen
+ * podsložku (rel); ta je ve výsledku taky, a když není, výsledek je prázdný.
  */
-export async function seznam(s, { preskoc = () => false } = {}) {
+export async function seznam(s, { preskoc = () => false, od = "" } = {}) {
   const vysl = new Map();
-  const fronta = [[s.koren, ""]];
+  let start = s.koren;
+  if (od) {
+    const p = await metadata(s, od);
+    if (!p || !p.slozka) return vysl;
+    vysl.set(od, p);
+    start = p.id;
+  }
+  const fronta = [[start, od ? od + "/" : ""]];
   while (fronta.length) {
     const [id, pred] = fronta.shift();
     let url = `/drives/${s.disk}/items/${id}/children?$top=200`;
@@ -126,7 +201,7 @@ export async function stahni(s, p) {
   // /content s tokenem se v prohlížeči nepoužívá (přesměrování neprojde přes CORS).
   if (p.downloadUrl) {
     try { return await s.k.stahniUrl(p.downloadUrl); }
-    catch (e) { if (e.kod === "sit") throw e; }
+    catch (e) { if (e.kod === "sit" || e.kod === "pretizeno") throw e; }
   }
   const cerstva = await s.k.get(`/drives/${s.disk}/items/${p.id}`);
   const url = cerstva["@microsoft.graph.downloadUrl"];
@@ -140,23 +215,64 @@ export async function metadata(s, rel) {
   catch (e) { if (e.status === 404) return null; throw e; }
 }
 
-/** Založí nový soubor; když už existuje, Chyba kod "existuje" a nic se nepřepíše. */
-export async function nahrajNovy(s, rel, data) {
-  const p = await s.k.put(`/drives/${s.disk}/items/${s.koren}:/${enc(rel)}:/content?@microsoft.graph.conflictBehavior=fail`, data);
-  return polozka(p, rel);
+/** Je v souboru (položce) přesně tenhle obsah? Velikost, pak SHA-256 staženého obsahu. */
+export async function obsahujeData(s, p, data) {
+  if (!p || p.slozka || p.velikost !== data.length) return false;
+  return await otisk(await stahni(s, p)) === await otisk(data);
 }
 
-/** Přepíše soubor jen tehdy, když má pořád eTag z chvíle stažení (jinak kod "zmeneno"). */
-export async function prepis(s, p, data) {
+/**
+ * Založí nový soubor; když už existuje, Chyba kod "existuje" a nic se nepřepíše.
+ * Po dočasné chybě (poOpakovani) se soubor mohl zapsat napoprvé: když je v něm náš
+ * obsah, je to úspěch. Konflikt bez souboru (souběžné zakládání téže složky) se po
+ * krátké pauze zkusí znovu. `pred` = kontrola před každým opakovaným pokusem.
+ */
+export async function nahrajNovy(s, rel, data, { pred = null } = {}) {
+  const url = `/drives/${s.disk}/items/${s.koren}:/${enc(rel)}:/content?@microsoft.graph.conflictBehavior=fail`;
+  let nejasne = false;
+  for (let pokus = 0; ; pokus++) {
+    try { return polozka(await s.k.put(url, data, { pred }), rel); }
+    catch (e) {
+      if (e.kod !== "existuje") throw e;
+      nejasne ||= e.poOpakovani;
+      const ted = await metadata(s, rel);
+      if (ted && nejasne && await obsahujeData(s, ted, data)) return ted;
+      if (!ted && pokus < 2) {
+        await s.k.cekej?.(500 * (pokus + 1));
+        if (pred) await pred();
+        continue;
+      }
+      throw e;
+    }
+  }
+}
+
+/**
+ * Přepíše soubor jen tehdy, když má pořád eTag z chvíle stažení (jinak kod "zmeneno").
+ * Po dočasné chybě a 412: když na téže cestě leží tentýž soubor (id) s naším obsahem,
+ * zapsal ho první pokus, úspěch.
+ */
+export async function prepis(s, p, data, { pred = null } = {}) {
   if (!p?.eTag) throw new Chyba("Bez eTagu nepřepisuju.", { kod: "bez-etagu" });
-  const n = await s.k.put(`/drives/${s.disk}/items/${p.id}/content`, data, { hlavicky: { "If-Match": p.eTag } });
-  return polozka(n, p.rel);
+  try {
+    const n = await s.k.put(`/drives/${s.disk}/items/${p.id}/content`, data, { hlavicky: { "If-Match": p.eTag }, pred });
+    return polozka(n, p.rel);
+  } catch (e) {
+    if (e.kod !== "zmeneno" || !e.poOpakovani) throw e;
+    const ted = await metadata(s, p.rel);              // podle cesty: přesunutý soubor nestačí
+    if (ted && ted.id === p.id && await obsahujeData(s, ted, data)) return ted;
+    throw e;
+  }
 }
 
-/** Smaže soubor (do koše OneDrivu) jen se stejným eTagem. */
-export async function smaz(s, p) {
+/**
+ * Smaže soubor (do koše OneDrivu) jen se stejným eTagem. 404 po dočasné chybě znamená,
+ * že první pokus soubor smazal.
+ */
+export async function smaz(s, p, { pred = null } = {}) {
   if (!p?.eTag) throw new Chyba("Bez eTagu nemažu.", { kod: "bez-etagu" });
-  await s.k.del(`/drives/${s.disk}/items/${p.id}`, { hlavicky: { "If-Match": p.eTag } });
+  try { await s.k.del(`/drives/${s.disk}/items/${p.id}`, { hlavicky: { "If-Match": p.eTag }, pred }); }
+  catch (e) { if (!(e.status === 404 && e.poOpakovani)) throw e; }
 }
 
 const textNaBajty = t => new TextEncoder().encode(t);

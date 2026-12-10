@@ -12,6 +12,8 @@ export const AKTUALNI = "vstupy/aktualni/";
 
 const jmeno = rel => rel.slice(rel.lastIndexOf("/") + 1);
 const pripona = n => n.toLowerCase().slice(n.lastIndexOf("."));
+/** Soubor s nápovědou ze zakládací složky („SEM PATRI DVA SOUBORY.txt“): není vstup. */
+export const jeNapoveda = n => /^SEM PATRI .*\.txt$/i.test(n);
 
 /** Přehled složky pro první obrazovku. */
 export async function nactiStav(s) {
@@ -26,7 +28,7 @@ export async function nactiStav(s) {
   for (const p of strom.values()) {
     if (p.slozka || !p.rel.startsWith(AKTUALNI) || p.rel.slice(AKTUALNI.length).includes("/")) continue;
     const n = jmeno(p.rel);
-    if (n.startsWith("~$")) continue;
+    if (n.startsWith("~$") || jeNapoveda(n)) continue;
     (pripona(n) === ".xlsx" ? aktualni.vypis : [".xls", ".pdf"].includes(pripona(n)) ? aktualni.vykaz : aktualni.jine).push(n);
   }
   const vystupy = MESICE.filter(m => strom.get("vystupy/" + m)?.slozka).map(m => {
@@ -110,9 +112,9 @@ export async function spustMesic(s, kdo, mesic, spustPython, hlas = () => {}, { 
     if (v.chyba) return { vystup: v.vystup, chyba: v.chyba, zapsano: [], smazano: [], vystupy: {} };
     await hlidac.zkontroluj();
     // Zbytek zálohy z dřívějšího běhu (deník už smazaný, záloha ne) by bránil nové záloze.
-    if (strom.has(ZALOHA)) await smazZalohu(s);
+    if (strom.has(ZALOHA)) await smazZalohu(s, () => hlidac.over());
     const plan = planZapisu(v, polozky, strom);
-    const { zapsano, smazano } = await zapis(s, plan, v, polozky, hlas, { puvodni: soubory, denik: { kdo, mesic }, strom, pred: () => hlidac.over() });
+    const { zapsano, smazano } = await zapis(s, plan, v, polozky, hlas, { puvodni: soubory, denik: { kdo, mesic }, pred: () => hlidac.over() });
     const predpona = `vystupy/${mesic}/`;
     const vystupy = Object.fromEntries(Object.entries(v.nove).filter(([r]) => r.startsWith(predpona))
       .map(([r, d]) => [r.slice(predpona.length), d]));
