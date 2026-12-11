@@ -83,10 +83,12 @@ export function vytvorKlienta(cfg) {
     }
   }
 
-  async function volej(metoda, cesta, { telo, hlavicky = {}, surove = false, pred = null } = {}) {
+  // `typ` = vlastní Content-Type pro textové tělo (koncept mailu z MIME jde jako text/plain).
+  async function volej(metoda, cesta, { telo, hlavicky = {}, surove = false, pred = null, typ: vlastniTyp = "" } = {}) {
     const url = /^https?:/.test(cesta) ? cesta : cfg.zaklad + cesta;
     let body, typ;
     if (telo instanceof Uint8Array) { body = telo; typ = "application/octet-stream"; }
+    else if (typeof telo === "string" && vlastniTyp) { body = telo; typ = vlastniTyp; }
     else if (telo !== undefined) { body = JSON.stringify(telo); typ = "application/json"; }
     const { r, telo: odpoved, nejasne } = await sOpakovanim(async () => {
       const h = { Accept: "application/json", ...hlavicky };
@@ -122,6 +124,7 @@ export function vytvorKlienta(cfg) {
     cekej,
     get: (c, o) => volej("GET", c, o),
     put: (c, telo, o = {}) => volej("PUT", c, { ...o, telo }),
+    post: (c, telo, o = {}) => volej("POST", c, { ...o, telo }),
     del: (c, o) => volej("DELETE", c, o),
     stahniUrl: async url => {
       // downloadUrl je předem podepsaná adresa: bez tokenu, jinak ji SharePoint odmítne.

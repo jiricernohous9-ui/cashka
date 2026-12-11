@@ -8,4 +8,7 @@ export default {
   tenantId: "aba3d70a-4ff1-466b-bb22-408b1c51ea1b",
   // Delegovaná práva (souhlas správce udělen 10. 12.). Maily přes Graph přibudou v kroku 9.
   scopes: ["User.Read", "Files.ReadWrite.All"],
+  // Koncepty upomínek ve schránce jídelny (Mail.ReadWrite.Shared, souhlas správce 11. 12.). Nic se neodesílá.
+  schranka: "stravovani@gmvv.cz",
+  scopesPosta: ["Mail.ReadWrite.Shared"],
 };

@@ -7,7 +7,7 @@
 let msal = null, ucet = null, scopes = [];
 
 export async function prihlas(cfg) {
-  if (cfg.rezim === "test") return { jmeno: "Testovací režim (vymyšlená data)", token: async () => null, odhlas: null };
+  if (cfg.rezim === "test") return { jmeno: "Testovací režim (vymyšlená data)", token: async () => null, tokenPosta: async () => null, odhlas: null };
   if (!window.msal) await nactiSkript("vendor/msal-browser.min.js");
   scopes = cfg.scopes;
   msal = new window.msal.PublicClientApplication({
@@ -19,14 +19,19 @@ export async function prihlas(cfg) {
   ucet = navrat?.account || msal.getAllAccounts()[0] || null;
   if (!ucet) { await msal.loginRedirect({ scopes }); return new Promise(() => {}); }  // stránka odejde na přihlášení
   msal.setActiveAccount(ucet);
-  return { jmeno: ucet.name || ucet.username, token, odhlas: () => msal.logoutRedirect({ account: ucet }) };
+  // Pošta (koncepty ve schránce jídelny) má vlastní oprávnění: vyžádá se až u tlačítka,
+  // přihlášení k OneDrivu se kvůli ní nemění.
+  const posta = cfg.scopesPosta || [];
+  return { jmeno: ucet.name || ucet.username, token: () => tokenPro(scopes),
+    tokenPosta: posta.length ? () => tokenPro(posta) : null,
+    odhlas: () => msal.logoutRedirect({ account: ucet }) };
 }
 
-async function token() {
+async function tokenPro(sc) {
   try {
-    return (await msal.acquireTokenSilent({ scopes, account: ucet })).accessToken;
+    return (await msal.acquireTokenSilent({ scopes: sc, account: ucet })).accessToken;
   } catch (e) {
-    if (e instanceof window.msal.InteractionRequiredAuthError) { await msal.acquireTokenRedirect({ scopes, account: ucet }); }
+    if (e instanceof window.msal.InteractionRequiredAuthError) { await msal.acquireTokenRedirect({ scopes: sc, account: ucet }); }
     throw e;
   }
 }

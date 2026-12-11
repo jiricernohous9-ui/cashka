@@ -3,6 +3,7 @@
 // Každý zápis do složky jde pod zámkem vystupy/web.zamek a zámek se vždy uvolní.
 // Zápis běhu jde pod deníkem: přerušený běh se vrací vratPredBehem.
 import * as g from "./graph.js";
+import { zalozKoncept, najdiKoncept } from "./posta.js";
 import { DENIK, ZALOHA, ctiDenik, jenPotrebne, planZapisu, preskocit, smazZalohu, stahniVstupy, stahnoutPredBehem, vratPodleDeniku, zapis } from "./synchronizace.js";
 
 export const MESICE = ["září", "říjen", "listopad", "prosinec", "leden",
@@ -241,7 +242,7 @@ export function souboryPrehledu(strom, zapsane) {
  * Odmítne i rozepsanou složku (deník, cizí zámek) a složku, která se od načtení dat
  * změnila (kod "zmeneno", stránka se má načíst znovu): jinak by šla stará nebo smíšená dávka.
  */
-export async function stahniUpominky(s, stav, upominky, jen = null) {
+export async function stahniUpominky(s, stav, upominky, jen = null, { podMymZamkem = false } = {}) {
   if (!upominky || upominky.chybi || !upominky.seznam.length)
     throw new g.Chyba("Upomínky k poslednímu měsíci nejsou.", { kod: "upominky" });
   if (upominky.nesedi)
@@ -259,7 +260,8 @@ export async function stahniUpominky(s, stav, upominky, jen = null) {
   const hlidane = [...souboryPrehledu(stav.strom, stav.zapsane), ...vse];
   const overSlozku = async () => {
     const ted = await nactiStav(s);
-    if (ted.denik || (ted.zamek && !ted.zamek.stary))
+    // Pod vlastním zámkem (nahrání do Konceptů) je zámek náš; deník cizího běhu ale vadí vždy.
+    if (ted.denik || (!podMymZamkem && ted.zamek && !ted.zamek.stary))
       throw new g.Chyba("Složku teď někdo zapisuje. Upomínky stáhni, až doběhne.", { kod: "upominky" });
     const jine = hlidane.filter(r => ted.strom.get(r)?.eTag !== stav.strom.get(r)?.eTag);
     if (jine.length || souboryPrehledu(ted.strom, ted.zapsane).some(r => !stav.strom.get(r)))
@@ -271,6 +273,81 @@ export async function stahniUpominky(s, stav, upominky, jen = null) {
   // A znovu po stažení: kdyby mezitím začal zápis, mohla by být dávka smíšená.
   await overSlozku();
   return soubory;
+}
+
+/** Deník konceptů v Outlooku za měsíc (mimo složku měsíce, ať ho opakovaný běh nesmaže). */
+export const denikKonceptu = mesic => `vystupy/posta/koncepty-${mesic}.json`;
+
+/**
+ * Nahraje upomínky posledního měsíce jako koncepty do schránky jídelny (Graph, `posta` =
+ * klient s jediným pokusem). Nic neodesílá. Kontroly jako u stažení (stahniUpominky),
+ * navíc pod zámkem složky a s deníkem `denikKonceptu(mesic)`: co v něm je, se znovu
+ * nenahraje, takže opakované kliknutí nenechá v Konceptech dva stejné maily.
+ * Upomínky bez e-mailu a s problémem z běhu (chybí podpis…) se přeskočí, program netipuje.
+ * Před každým založením se do deníku zapíše „zakládám“, po něm id konceptu: když se
+ * založení nepovede s nejasným výsledkem, zůstane „zakládám“ a příště se upomínka
+ * nenahraje sama (může být v Konceptech), jen se ohlásí.
+ * Upomínka změněná od nahrání (měsíc zpracovaný znovu) se nahraje jen tehdy, když starý
+ * koncept ve schránce už není (smazaný, odeslaný), jinak skončí v `zmenene`.
+ * Vrací {nahrano, znovu, uz, bezMailu, sProblemem, nejasne, zmenene, zastaveno, nesedi}
+ * (seznamy klíčů žáků; `nesedi` = koncept vznikl, ale příjemci nesedí s upomínkou).
+ */
+export async function nahrajKoncepty(s, posta, schranka, kdo, stav, upominky, mesic, hlas = () => {}, { obnovaMs, overMs } = {}) {
+  return podZamkem(s, kdo, "nahrání upomínek do Konceptů", async (zamek, hlidac) => {
+    const soubory = await stahniUpominky(s, stav, upominky, null, { podMymZamkem: true });
+    const rel = denikKonceptu(mesic);
+    let p = await g.metadata(s, rel), denik = { schranka, polozky: {} };
+    if (p) {
+      try { denik = JSON.parse(new TextDecoder().decode(await g.stahni(s, p))); }
+      catch (e) { throw new g.Chyba(`Deník konceptů ${rel} nejde přečíst. Nic jsem nenahrál, ozvi se Jiřímu.`, { kod: "upominky" }); }
+      if (denik.schranka !== schranka)
+        throw new g.Chyba(`Upomínky za ${mesic} už šly do jiné schránky (${denik.schranka}). Nic jsem nenahrál, ozvi se Jiřímu.`, { kod: "upominky" });
+    }
+    const zapisDenik = async () => {
+      await hlidac.over();
+      const data = new TextEncoder().encode(JSON.stringify(denik, null, 1));
+      p = p ? await g.prepis(s, p, data, { pred: () => hlidac.over() }) : await g.nahrajNovy(s, rel, data, { pred: () => hlidac.over() });
+    };
+    const v = { nahrano: 0, znovu: 0, uz: 0, bezMailu: 0, sProblemem: 0, nejasne: [], zmenene: [], zastaveno: null, nesedi: [] };
+    const k = upominky.seznam.filter(u => u.komu.length && !u.problem);
+    v.bezMailu = upominky.seznam.filter(u => !u.komu.length).length;
+    v.sProblemem = upominky.seznam.filter(u => u.komu.length && u.problem).length;
+    for (const [i, u] of k.entries()) {
+      hlas(`Nahrávám do Konceptů ${i + 1} z ${k.length}`);
+      const mime = soubory[jmeno(u.eml)], o = await g.otisk(mime), z = denik.polozky[u.eml];
+      if (z?.stav === "zakladam") { v.nejasne.push(u.klic); continue; }
+      if (z && z.otisk === o) { v.uz++; continue; }
+      if (z) {
+        // Upomínka se od nahrání změnila (měsíc se zpracoval znovu): starý koncept musí pryč první.
+        // Odeslaný nebo smazaný starý koncept nevadí, v Konceptech ale nesmí zůstat.
+        const stary = await najdiKoncept(posta, schranka, z.id);
+        if (stary && stary.koncept && !stary.smazany) { v.zmenene.push(u.klic); continue; }
+      }
+      denik.polozky[u.eml] = { stav: "zakladam", otisk: o, kdo, kdy: new Date().toISOString() };
+      await zapisDenik();
+      let n;
+      // Zámek ověřit těsně před založením (po uspání ho mohl převzít jiný zápis). Když je
+      // pryč, „zakládám“ zůstane v deníku a upomínka se příště jen ohlásí: bezpečná strana.
+      await hlidac.over();
+      try { n = await zalozKoncept(posta, schranka, mime); }
+      catch (e) {
+        // Jasné odmítnutí (oprávnění, chybná data) koncept nezaložilo: záznam pryč, dál nejít.
+        // Síť nebo přetížení: koncept mohl vzniknout, „zakládám“ zůstává.
+        if (e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429 && !e.poOpakovani) {
+          if (z) denik.polozky[u.eml] = z; else delete denik.polozky[u.eml];
+          await zapisDenik();
+        } else v.nejasne.push(u.klic);
+        v.zastaveno = e.message;
+        break;
+      }
+      denik.polozky[u.eml] = { stav: "zalozeno", otisk: o, id: n.id, komu: n.komu, kdo, kdy: new Date().toISOString() };
+      await zapisDenik();
+      if (z) v.znovu++; else v.nahrano++;
+      const cekane = u.komu.map(a => a.trim().toLowerCase()).sort();
+      if (!n.koncept || JSON.stringify(n.komu) !== JSON.stringify(cekane)) v.nesedi.push(u.klic);
+    }
+    return v;
+  }, { obnovaMs, overMs });
 }
 
 /** Data stránky Obědy: stáhne jen potřebné soubory a spočítá je `spocitej(soubory)` (Python). */

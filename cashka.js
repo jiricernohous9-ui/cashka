@@ -5,11 +5,14 @@
 import CFG from "./config.js";
 import { prihlas } from "./prihlaseni.js";
 import { vytvorKlienta, otevriSlozku, stahni, prevezmiZamek, odemkni, Chyba, ZAMEK_PLATI_MS } from "./graph.js";
-import { MESICE, nactiStav, navrhMesice, nahrajVstupy, nactiPrehled, spustMesic, stahniUpominky, stahniVyuctovani, vratPredBehem, varovaniBehu, zatriditPlatby } from "./postup.js";
+import { MESICE, nactiStav, navrhMesice, nahrajVstupy, nactiPrehled, nahrajKoncepty, spustMesic, stahniUpominky, stahniVyuctovani, vratPredBehem, varovaniBehu, zatriditPlatby } from "./postup.js";
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const ULOZENY_ODKAZ = "paymentsSlozka";   // stejná složka jako na správě
+// KLIENT_POSTA: Graph pro koncepty ve schránce jídelny, jen s jedním pokusem (opakované
+// založení po nejasné chybě by mohlo nechat dva stejné koncepty). Null = tlačítko není.
+let KLIENT_POSTA = null, TOKEN_POSTA = null;
 let S = null, KDO = "", KLIENT = null, STAV = null, DATA = null, DATA_STAV = null, ZANEPRAZDNENO = false, PY_OK = false;
 // Rozhodnutí z karty zatřídění, zatím neuložená: "měsíc|klíč" → {mesic, klic, zak, neni_obed, poznamka}.
 // Ukládají se najednou, jeden zápis do složky trvá asi minutu.
@@ -112,6 +115,8 @@ function povolTlacitka() {
   const proc = ROZH.size ? "Nejdřív ulož rozhodnutí." : blok && !ZANEPRAZDNENO ? "Složka se právě zapisuje." : "";
   const up = $("stahnoutUpominky");
   if (up) { up.disabled = blok || !PY_OK || !!ROZH.size; up.title = proc || (PY_OK ? "" : "Připravuji výpočet…"); }
+  const dk = $("doKonceptu");
+  if (dk) { dk.disabled = blok || !!ROZH.size; dk.title = proc; }
   for (const b of document.querySelectorAll("[data-upominka]")) { b.disabled = blok || !!ROZH.size; b.title = proc; }
   for (const b of document.querySelectorAll("[data-vyuctovani]")) { b.disabled = ZANEPRAZDNENO || !PY_OK; b.title = PY_OK ? "" : "Připravuji výpočet…"; }
   const ul = $("ulozitRozh");
@@ -188,7 +193,9 @@ function listaUpominek(p) {
   if (u.nesedi) return `<p class="varovani" role="alert">Upomínky ve složce nesedí s doplatky. Nestahuj je a ozvi se Jiřímu.</p>`;
   if (!u.seznam.length) return maJit ? `<p class="varovani" role="alert">Upomínky za ${esc(p.posledni)} ve složce nejsou. Ozvi se Jiřímu.</p>` : "";
   const bez = u.seznam.filter(x => !x.komu.length).length, sProblemem = u.seznam.filter(x => x.problem && x.komu.length).length;
-  return `<div class="rozhodnuti-lista"><button class="hl" type="button" id="stahnoutUpominky">Stáhnout upomínky (${cislo(u.seznam.length)})</button>
+  const doKonceptu = KLIENT_POSTA && u.seznam.length > bez + sProblemem
+    ? `<button class="ved" type="button" id="doKonceptu">Nahrát do Konceptů (${cislo(u.seznam.length - bez - sProblemem)})</button>` : "";
+  return `<div class="rozhodnuti-lista"><button class="hl" type="button" id="stahnoutUpominky">Stáhnout upomínky (${cislo(u.seznam.length)})</button>${doKonceptu}
     <span class="meta">${nUpominek(u.seznam.length)} jako koncepty do Outlooku${bez ? `, <span class="bez-mailu">${cislo(bez)} bez e-mailu</span>` : ""}${sProblemem ? `, <span class="bez-mailu">${cislo(sProblemem)} s problémem</span>` : ""}</span></div>`;
 }
 
@@ -441,6 +448,7 @@ $("platbaTelo").addEventListener("keydown", e => {
 $("data").addEventListener("click", e => {
   const r = e.target.closest("[data-rozhodnout]"); if (r) return otevriKartu(r.dataset.rozhodnout);
   if (e.target.closest("#stahnoutUpominky")) return stahnoutUpominky();
+  if (e.target.closest("#doKonceptu")) return doKonceptu();
   const u = e.target.closest("[data-upominka]"); if (u) return stahnoutUpominky(u.dataset.upominka);
   const v = e.target.closest("[data-vyuctovani]"); if (v) return stahnoutVyuctovani(v.dataset.vyuctovani);
   // Klik na řádek žáka (kromě tlačítek v něm) rozbalí nebo sbalí jeho detail.
@@ -535,6 +543,58 @@ async function stahnoutUpominky(jen = null) {
   } finally { zaneprazdni(false); }
 }
 
+/**
+ * Upomínky jako koncepty do schránky jídelny (Graph). Nic se neodesílá: koncepty odešle
+ * obsluha v Outlooku. Co už v Konceptech je, se znovu nenahraje (deník ve složce).
+ */
+async function doKonceptu() {
+  if (!KLIENT_POSTA || !DATA?.upominky || !DATA_STAV || ROZH.size || ZANEPRAZDNENO) return;
+  // Upomínky, stav i měsíc z téže chvíle: obnova stránky během potvrzení je nesmí smíchat.
+  const u = DATA.upominky, stav = DATA_STAV, mesic = DATA.posledni;
+  const n = u.seznam.filter(x => x.komu.length && !x.problem).length;
+  if (!confirm(`Nahrát ${nUpominek(n)} jako koncepty do schránky ${CFG.schranka}? Nic se neodešle, koncepty pak odešleš v Outlooku.`)) return;
+  zaneprazdni(true);
+  okno(`<h2 id="oknoNadpis" hidden>Nahrávám</h2><div class="zpracovavam" aria-live="polite">Nahrávám upomínky do Konceptů…</div><div class="krok-behu" id="krokBehu"></div>`);
+  const hlas = t => { const k = $("krokBehu"); if (k) k.textContent = t; };
+  let v;
+  try {
+    // Oprávnění k poště dřív než zámek: může poslat stránku na přihlášení Microsoftu.
+    await TOKEN_POSTA?.();
+    await uvolniStaryZamek();
+    if (DATA_STAV !== stav) throw new Chyba("Stránka se mezitím načetla znovu.", { kod: "zmeneno" });
+    v = await nahrajKoncepty(S, KLIENT_POSTA, CFG.schranka, KDO, stav, u, mesic, hlas);
+  } catch (e) {
+    ZANEPRAZDNENO = false; povolTlacitka();
+    const zmena = e.kod === "zmeneno";
+    // Chyby před nahráváním (kontroly, zámek) nic nezaložily; jinak se mohla část stihnout.
+    const predem = ["zmeneno", "upominky", "zamceno"].includes(e.kod);
+    okno(`<h2 id="oknoNadpis">Upomínky se nenahrály${predem ? "" : " celé"}</h2><p>${esc(zmena ? "Složka se mezitím změnila. Stránka se načte znovu, pak to zkus ještě jednou." : proObsluhu(e.message))}</p><p class="meta">${predem ? "Do Konceptů nic nepřibylo." : "Část se mohla stihnout: podívej se do Konceptů. Co se stihlo, se příště znovu nenahraje. Když to nepůjde, ozvi se Jiřímu."}</p><div class="okno-akce"><button class="hl" type="button" data-zavrit>Zavřít</button></div>`);
+    if (zmena) await obnov().catch(() => {});
+    return;
+  }
+  ZANEPRAZDNENO = false; povolTlacitka();
+  const jmena = kl => kl.map(k => esc(sTridou(k))).join(", ");
+  const radky = [
+    v.nahrano && `<tr><td>Nahráno do Konceptů</td><td class="k">${nUpominek(v.nahrano)}</td></tr>`,
+    v.znovu && `<tr><td>Nahráno znovu (upomínka se změnila)</td><td class="k">${nUpominek(v.znovu)}</td></tr>`,
+    v.uz && `<tr><td>Už v Konceptech z dřívějška</td><td class="k">${nUpominek(v.uz)}</td></tr>`,
+    v.bezMailu && `<tr><td>Bez e-mailu, nenahráno</td><td class="k">${nUpominek(v.bezMailu)}</td></tr>`,
+    v.sProblemem && `<tr><td>S problémem, nenahráno</td><td class="k">${nUpominek(v.sProblemem)}</td></tr>`,
+  ].filter(Boolean).join("");
+  const pozor = [
+    v.zastaveno && `Nahrávání se zastavilo: ${esc(proObsluhu(v.zastaveno))}`,
+    v.nejasne.length && `Nevím, jestli koncept vznikl (${jmena(v.nejasne)}). Podívej se do Konceptů, znovu se sám nenahraje. Ozvi se Jiřímu.`,
+    v.zmenene.length && `Upomínka se od nahrání změnila a starý koncept je pořád ve schránce (${jmena(v.zmenene)}). Starý koncept smaž a nahraj znovu.`,
+    v.nesedi.length && `Koncept má jiné příjemce než upomínka (${jmena(v.nesedi)}). Neodesílej ho, smaž ho a ozvi se Jiřímu.`,
+  ].filter(Boolean);
+  okno(`<h2 id="oknoNadpis">${pozor.length ? "Upomínky nahrané jen zčásti" : "Upomínky jsou v Konceptech"}</h2>
+    <table class="vysledek"><tbody>${radky}</tbody></table>
+    ${pozor.length ? `<div class="varovani"><ul>${pozor.map(t => `<li>${t}</li>`).join("")}</ul></div>` : ""}
+    <p class="meta">Schránka ${esc(CFG.schranka)}, složka Koncepty. Nic se neodeslalo.</p>
+    <div class="okno-akce"><button class="hl" type="button" data-zavrit>Zavřít</button></div>`);
+  try { await obnov(); } catch (e) { toast("Stav složky se nenačetl, obnov stránku."); }
+}
+
 async function stahnoutVyuctovani(klic) {
   if (!DATA_STAV || ZANEPRAZDNENO) return;
   zaneprazdni(true);
@@ -583,6 +643,10 @@ async function start() {
   if (uzivatel.odhlas) { $("odhlasit").hidden = false; $("odhlasit").onclick = uzivatel.odhlas; }
   $("rezim").textContent = CFG.rezim === "test" ? "TESTOVACÍ režim, nic se neposílá do školního Microsoftu." : "";
   KLIENT = vytvorKlienta({ zaklad: CFG.zaklad, ziskejToken: uzivatel.token, hlasOpakovani: t => { if (ZANEPRAZDNENO) krok(t); } });
+  if (CFG.schranka && uzivatel.tokenPosta) {
+    TOKEN_POSTA = uzivatel.tokenPosta;
+    KLIENT_POSTA = vytvorKlienta({ zaklad: CFG.zaklad, ziskejToken: uzivatel.tokenPosta, opakovani: { pokusu: 1 } });
+  }
 
   $("nahratVypis").onclick = () => $("fVypis").click();
   $("nahratVykaz").onclick = () => $("fVykaz").click();
