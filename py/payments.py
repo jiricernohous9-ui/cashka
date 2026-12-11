@@ -887,7 +887,9 @@ class Parovac:
             slova_rodice = tokeny(rodic)
             if len(slova_rodice) >= 2 and slova_rodice <= platce:
                 deti |= jeho
-        trefy = [t for d in deti for t in self._ucastnici_zaka(d, kandidati)]
+        # Seřazeně: pořadí množiny závisí na hashování a návrh ve frontě by se
+        # mezi běhy (i nativním a v prohlížeči) přeházel.
+        trefy = [t for d in sorted(deti) for t in self._ucastnici_zaka(d, kandidati)]
         if len(trefy) == 1:
             return sedi(*trefy[0], PODLE_RODICE)
         if len(trefy) > 1 and len(deti) == 1:

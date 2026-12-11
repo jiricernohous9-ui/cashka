@@ -49,6 +49,9 @@ class Vysledek:
     # symbol (v září 2026 tři učebnice), nebo ji rodiče platí i za obědy
     # a v ceníku být nemá. Rozhoduje člověk, proto jen hlášení.
     cenik_u_obedu: dict = field(default_factory=dict)
+    # Která platba šla komu (žák, datum, částka, VS, zpráva). Rozpis pro
+    # detail žáka na stránce; součty za žáka jsou totéž co `hrazeno`.
+    prirazene: list = field(default_factory=list)
 
 
 def mesicni_beh(mesic: str, platby, odbery: dict, registr: parovani.Registr,
@@ -78,6 +81,13 @@ def mesicni_beh(mesic: str, platby, odbery: dict, registr: parovani.Registr,
     cenik_u_obedu = Counter()
     hrazeno = defaultdict(float)
     zname = set(evidence.zaci)
+
+    def pripis(p, zak, castka) -> None:
+        hrazeno[zak] += castka
+        v.prirazene.append({
+            "zak": zak, "datum": p.datum.isoformat()[:10] if getattr(p, "datum", None) else "",
+            "castka": round(float(castka), 2), "vs": str(getattr(p, "vs", "") or ""),
+            "zprava": str(getattr(p, "zprava", "") or "")})
 
     def mimo_evidenci(p, kdo) -> None:
         """Platba za obědy pro někoho, kdo na škole není."""
@@ -134,7 +144,7 @@ def mesicni_beh(mesic: str, platby, odbery: dict, registr: parovani.Registr,
             if znamy not in zname:
                 mimo_evidenci(p, [znamy])
                 continue
-            hrazeno[znamy] += p.castka
+            pripis(p, znamy, p.castka)
             v.zapsano_plateb += 1
             continue
 
@@ -159,7 +169,7 @@ def mesicni_beh(mesic: str, platby, odbery: dict, registr: parovani.Registr,
                 mimo_evidenci(p, chybi)
                 continue
             for zak, castka in vysl.rozdeleni:
-                hrazeno[zak] += castka
+                pripis(p, zak, castka)
             v.zapsano_plateb += 1
             continue
         if vysl.zak and vysl.jistota < 0.95 and round(p.castka, 2) in ceny_akci:
@@ -175,7 +185,7 @@ def mesicni_beh(mesic: str, platby, odbery: dict, registr: parovani.Registr,
             if vysl.zak not in zname:
                 mimo_evidenci(p, [vysl.zak])
                 continue
-            hrazeno[vysl.zak] += p.castka
+            pripis(p, vysl.zak, p.castka)
             v.zapsano_plateb += 1
             if (ucet and vysl.jistota >= 0.9
                     and not vysl.proti_uctu and not proti_pameti):

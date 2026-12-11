@@ -115,10 +115,13 @@ def chce_znovu(argv) -> bool:
     return "--znovu" in argv
 
 
-def zpracuj_rozhodnuti(polozky, zaci: set, pamet: Pamet, hotovo: dict):
+def zpracuj_rozhodnuti(polozky, zaci: set, pamet: Pamet, hotovo: dict,
+                       potvrdit_vyloucene: bool = True):
     """Projde vyplněnou frontu. Vrací (připsat, znovu, vyloučit, neznámí).
 
     `hotovo` se doplňuje na místě, ať se druhé spuštění nezapočítá.
+    `potvrdit_vyloucene=False` (stránka Cashka): prázdné řádky listu Vyloučené
+    nechá být. Stránka ten list neukazuje, prázdno tam tedy nikdo nepotvrdil.
     """
     pripsat, znovu, vyloucit, nezname = {}, 0, 0, []
     for p, klic in zip(polozky, klice_polozek(polozky)):
@@ -127,7 +130,8 @@ def zpracuj_rozhodnuti(polozky, zaci: set, pamet: Pamet, hotovo: dict):
             # Prázdno u vyloučených je taky odpověď: potvrzuje, že to
             # obědy nejsou. K účtu se to zapamatuje, jen když platba
             # sama nic neříkala, viz úvod souboru.
-            if p["atribut"] == "vyloucene" and not vyrizeno(klic, ucet, hotovo):
+            if (potvrdit_vyloucene and p["atribut"] == "vyloucene"
+                    and not vyrizeno(klic, ucet, hotovo)):
                 duvod = p.get("duvod", "")
                 if not (duvod == parovani.DUVOD_NENI_OBED
                         or duvod.startswith(parovani.DUVOD_PAYMENTS)):
@@ -147,7 +151,7 @@ def zpracuj_rozhodnuti(polozky, zaci: set, pamet: Pamet, hotovo: dict):
     return pripsat, znovu, vyloucit, nezname
 
 
-def main(mesic: str, znovu: bool = False) -> int:
+def main(mesic: str, znovu: bool = False, potvrdit_vyloucene: bool = True) -> int:
     mesic = rozpoznej_mesic(mesic) or mesic
     if mesic not in MESICE:
         raise Chyba(f"Neznámý měsíc {mesic!r}. Použij jeden z: {', '.join(MESICE)}")
@@ -197,7 +201,7 @@ def main(mesic: str, znovu: bool = False) -> int:
     # bez předchozího dořešení skončilo hláškou „nic nového“.
     vynutit = znovu
     pripsat, znovu, vyloucit, nezname = zpracuj_rozhodnuti(
-        polozky, set(evidence.zaci), pamet, hotovo)
+        polozky, set(evidence.zaci), pamet, hotovo, potvrdit_vyloucene)
 
     # Obědy žáků, které jídelna napsala jinak a obsluha je přiřadila
     # v sešitu nesedících jmen.

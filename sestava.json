@@ -25,6 +25,7 @@
   "nedorucene.py",
   "normalizace.py",
   "novi_zaci.py",
+  "obedy_prehled.py",
   "opakuj_mesic.py",
   "parovani.py",
   "payments.py",
@@ -43,6 +44,7 @@
   "verze_dat.py",
   "vypis.py",
   "zamek.py",
+  "zatrideni.py",
   "zdroj_vypisu.py"
  ],
  "kolecka": [
@@ -56,5 +58,5 @@
  "balicky_pyodide": [
   "pillow"
  ],
- "verze": "b03944b"
+ "verze": "dbe159e"
 }

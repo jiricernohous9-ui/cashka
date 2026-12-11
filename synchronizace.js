@@ -40,11 +40,13 @@ export function predkove(rels) {
  * a z podsložek vystupy/ jen ty, ve kterých leží některá z `rels`. Výstupy minulých
  * měsíců (stovky souborů) se nevypisují.
  */
-export function jenPotrebne(rels) {
+export function jenPotrebne(rels, stahnout = () => false) {
   // I cesty samotné: složka na místě cílového souboru se tak ve výpisu ukáže jako konflikt.
   const potrebne = predkove(rels);
   for (const rel of rels) potrebne.add(rel);
-  return rel => preskocit(rel) || (rel.startsWith("vystupy/") && !potrebne.has(rel));
+  // Podsložky, ze kterých se před během stahuje všechno (Payments: vystupy/payments/),
+  // se vypisují celé: nový soubor v nich je změna, i když v podsložce dřív nic nebylo.
+  return rel => preskocit(rel) || (rel.startsWith("vystupy/") && !potrebne.has(rel) && !stahnout(rel + "/x"));
 }
 
 /**
@@ -113,9 +115,13 @@ export function stahnoutPredBehem(rel) {
   return true;
 }
 
-/** Stáhne vstupy a stav: {soubory: {rel: Uint8Array}, polozky: Map rel → položka}. */
-export async function stahniVstupy(s, strom, hlas = () => {}) {
-  const vyber = [...strom.values()].filter(p => !p.slozka && stahnoutPredBehem(p.rel));
+/**
+ * Stáhne vstupy a stav: {soubory: {rel: Uint8Array}, polozky: Map rel → položka}.
+ * `stahnout(rel)` vybírá, co se stáhne (obědy: stahnoutPredBehem, Payments navíc
+ * celé vystupy/payments/).
+ */
+export async function stahniVstupy(s, strom, hlas = () => {}, stahnout = stahnoutPredBehem) {
+  const vyber = [...strom.values()].filter(p => !p.slozka && stahnout(p.rel));
   const soubory = {}, polozky = new Map();
   let hotovo = 0;
   // Po čtyřech naráz: rychlé, a Graph to neomezí.
@@ -134,8 +140,8 @@ export async function stahniVstupy(s, strom, hlas = () => {}) {
  * Změnily se od stažení vstupy nebo stav? Porovná znovu načtený strom se staženými
  * soubory: jiný eTag, zmizelý soubor i nový soubor, který by se stáhl. Vrací seznam změn.
  */
-export async function zmenyOdStazeni(s, stazene, ted = null) {
-  ted ??= await seznam(s, { preskoc: jenPotrebne(stazene.keys()) });
+export async function zmenyOdStazeni(s, stazene, ted = null, stahnout = stahnoutPredBehem) {
+  ted ??= await seznam(s, { preskoc: jenPotrebne(stazene.keys(), stahnout) });
   const zmeny = [];
   for (const [rel, p] of stazene) {
     const t = ted.get(rel);
@@ -143,7 +149,7 @@ export async function zmenyOdStazeni(s, stazene, ted = null) {
     else if (t.eTag !== p.eTag) zmeny.push({ rel, kdo: t.kdo, kdy: t.zmeneno, duvod: "změněný" });
   }
   for (const t of ted.values())
-    if (!t.slozka && stahnoutPredBehem(t.rel) && !stazene.has(t.rel))
+    if (!t.slozka && stahnout(t.rel) && !stazene.has(t.rel))
       zmeny.push({ rel: t.rel, kdo: t.kdo, kdy: t.zmeneno, duvod: "přibyl" });
   return zmeny;
 }
@@ -197,10 +203,11 @@ const bajty = o => new TextEncoder().encode(JSON.stringify(o, null, 1));
  *   5. přepisy, stav roku úplně poslední,
  *   6. smazat deník, pak zálohu (zbytek zálohy bez deníku smaže příští běh).
  * Fáze jdou po sobě, soubory uvnitř fáze 2 až 5 až po SOUBEH naráz (stav roku sám).
- * `puvodni` = stažené soubory {rel: data}, `denik` = {kdo, mesic}.
+ * `puvodni` = stažené soubory {rel: data}, `denik` = {kdo, mesic}, `stahnout` = co se
+ * před během stahovalo (nový takový soubor ve složce = změna, zápis se zastaví).
  * Vrací {zapsano: [rel], smazano: [rel]}; při chybě Chyba s info {zapsano, smazano, chybi}.
  */
-export async function zapis(s, plan, zmeny, stazene, hlas = () => {}, { puvodni, denik, pred = async () => {} } = {}) {
+export async function zapis(s, plan, zmeny, stazene, hlas = () => {}, { puvodni, denik, pred = async () => {}, stahnout = stahnoutPredBehem } = {}) {
   if (plan.konflikty.length)
     throw new Chyba("Ve složce je něco, co by se přepsalo. Nic jsem nezapsal.",
       { kod: "konflikt", info: { konflikty: plan.konflikty, zapsano: [], smazano: [] } });
@@ -209,8 +216,8 @@ export async function zapis(s, plan, zmeny, stazene, hlas = () => {}, { puvodni,
   // Všechny stažené vstupy a stav, ne jen přepisované: výsledek ze starého registru
   // nebo podpisu by se jinak uložil, i když ho někdo mezitím opravil.
   // Jeden výpis vstupů, stavu a složek, kam se zapisuje (ne metadata souboru po souboru).
-  const ted = await seznam(s, { preskoc: jenPotrebne([...stazene.keys(), ...plan.zalozit]) });
-  const zmenene = await zmenyOdStazeni(s, stazene, ted);
+  const ted = await seznam(s, { preskoc: jenPotrebne([...stazene.keys(), ...plan.zalozit], stahnout) });
+  const zmenene = await zmenyOdStazeni(s, stazene, ted, stahnout);
   for (const rel of plan.zalozit) {
     const t = await najdi(s, ted, rel);
     if (t) zmenene.push({ rel, kdo: t.kdo, kdy: t.zmeneno, duvod: "mezitím vznikl" });

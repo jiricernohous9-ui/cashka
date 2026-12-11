@@ -5,121 +5,211 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://login.microsoftonline.com https://graph.microsoft.com https://*.sharepoint.com; frame-src https://login.microsoftonline.com; base-uri 'self'; form-action 'none'">
 <!-- CSP: stránka smí komunikovat jen se svou adresou a s Microsoftem (přihlášení, Graph, stažení souborů z OneDrivu). Nic jiného prohlížeč nepustí. -->
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cashka</title>
+<title>Cashka, Obědy</title>
+<!-- Nová Cashka (docs/plany/2026-12-11-cashka-aplikace.md), vzhled podle makety
+     docs/makety/cashka-aplikace.html a EVO. Motor je dnešní Cashka (postup.js, graph.js,
+     Python ve Workeru). Dnešní obrazovka se zipy a výpisem běhu je sprava.html. -->
 <style>
   [hidden] { display:none !important; }
-  :root { --ink:#1d2228; --muted:#5f6a76; --line:#d9dee4; --soft:#f4f6f8; --accent:#1f5f8b; --accent-soft:#eef4f9; --ok:#2f6b3a; --warn:#a4501b; --bad:#a3262a; }
+  :root { --ink:#1d2228; --muted:#5f6a76; --line:#d9dee4; --soft:#f4f6f8; --accent:#1f5f8b; --accent-soft:#eef4f9; --warn:#a4501b; --warn-soft:#f8eee6; --bad:#a3262a; --ok:#2f6b3a; color-scheme:light; }
+  html { scrollbar-gutter:stable; }
   * { box-sizing:border-box; }
   body { margin:0; font:14px/1.45 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color:var(--ink); background:#fff; }
   button, input, select { font:inherit; color:inherit; }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-  .hl, .ved { padding:7px 14px; border-radius:6px; cursor:pointer; white-space:nowrap; }
+  a { color:var(--accent); text-decoration-color:#b8cbdb; text-underline-offset:2px; }
+  h1, h2, h3 { text-wrap:balance; }
+  td.k, th.k { font-variant-numeric:tabular-nums; text-align:right; white-space:nowrap; }
+
+  .hl, .ved { padding:7px 14px; border-radius:6px; cursor:pointer; white-space:nowrap; touch-action:manipulation; }
   .hl { border:1px solid var(--accent); background:var(--accent); color:#fff; }
+  .hl:hover:not(:disabled) { background:#184d72; }
   .ved { border:1px solid #c3cad2; background:#fff; }
+  .ved:hover:not(:disabled) { border-color:#8f9aa5; }
   .hl:disabled, .ved:disabled { opacity:.45; cursor:default; }
   .male { padding:4px 10px; font-size:12.5px; }
 
-  .appbar { display:flex; align-items:flex-end; gap:16px; padding:18px 28px 14px; border-bottom:1px solid var(--line); }
+  .appbar { display:flex; align-items:flex-end; gap:16px; padding:18px 28px 0; max-width:1240px; margin:0 auto; }
   .appbar h1 { font-size:20px; margin:0 0 2px; font-weight:650; }
   .meta { color:var(--muted); font-size:12.5px; }
-  .appbar .vpravo { margin-left:auto; display:flex; gap:8px; align-items:center; }
-  main { max-width:860px; padding:8px 28px 40px; }
-  h2 { font-size:15px; margin:22px 0 8px; font-weight:650; }
-  h2 .krok { display:inline-block; width:22px; height:22px; line-height:22px; text-align:center; border-radius:50%; background:var(--accent-soft); color:var(--accent); font-size:12.5px; margin-right:6px; }
-  .popis { font-size:13px; color:var(--muted); margin:0 0 10px; }
-  .karta { border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
-  dl.stav { display:grid; grid-template-columns:150px 1fr; gap:6px 14px; margin:0; }
-  dl.stav dt { color:var(--muted); font-size:12.5px; padding-top:1px; }
-  dl.stav dd { margin:0; }
-  .ok { color:var(--ok); } .varuj { color:var(--warn); } .spatne { color:var(--bad); }
-  .radek { display:flex; gap:12px; align-items:end; flex-wrap:wrap; }
-  .radek label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); }
-  .radek input[type=file] { font-size:13px; color:var(--ink); }
-  .radek .pozn { font-size:12px; color:var(--muted); align-self:center; }
-  .radek input[type=url] { width:520px; max-width:100%; padding:6px 8px; border:1px solid #c3cad2; border-radius:6px; }
-  select { padding:6px 8px; border:1px solid #c3cad2; border-radius:6px; background:#fff; }
-  .zprava { margin:10px 0 0; font-size:13px; min-height:1em; white-space:pre-wrap; }
-  pre.vystup { background:var(--soft); border:1px solid var(--line); border-radius:6px; padding:10px 12px; font-size:12px; line-height:1.4; max-height:340px; overflow:auto; white-space:pre-wrap; margin:10px 0 0; }
-  table.mesice { border-collapse:collapse; width:100%; }
-  table.mesice td { border-bottom:1px solid var(--line); padding:6px 8px; }
-  table.mesice td.c { text-align:right; color:var(--muted); font-size:12.5px; }
-  .preruseno { border:1px solid #e3b38f; background:#fdf5ee; border-radius:8px; padding:12px 16px; margin:0 0 12px; }
-  .preruseno p { margin:0 0 8px; }
-  .prubeh { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--ink); color:#fff; padding:9px 16px; border-radius:6px; font-size:13px; z-index:20; }
+  .appbar .vpravo { margin-left:auto; padding-bottom:4px; display:flex; gap:8px; align-items:center; }
+  .zalozky-obal { border-bottom:1px solid var(--line); }
+  .zalozky { display:flex; flex-wrap:wrap; gap:4px; padding:12px 28px 0; max-width:1240px; margin:0 auto; }
+  .zalozky a { padding:8px 12px; border-bottom:2px solid transparent; color:var(--muted); font-weight:600; text-decoration:none; }
+  .zalozky a[aria-current=page] { color:var(--ink); border-bottom-color:var(--accent); }
+  .poc { display:inline-block; min-width:20px; padding:0 6px; margin-left:6px; border-radius:10px; background:var(--warn-soft); color:var(--warn); font-size:12px; text-align:center; font-variant-numeric:tabular-nums; }
+  .poc:empty { display:none; }
+
+  main { max-width:1240px; margin:0 auto; padding:8px 28px 40px; }
+  h2 { font-size:15px; margin:26px 0 8px; font-weight:650; }
+  h2 .meta { font-weight:400; margin-left:6px; }
+  .popis { font-size:13px; color:var(--muted); margin:0 0 8px; max-width:760px; }
+  .prazdne { color:var(--muted); padding:14px 0; }
+  .nacitam { color:var(--muted); padding:40px 0; }
+  .chybi { color:var(--bad); font-weight:600; }
+  .spatne { color:var(--bad); }
+
+  table { border-collapse:collapse; width:100%; }
+  th, td { border-bottom:1px solid var(--line); padding:6px 8px; text-align:left; vertical-align:top; }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  td.nula { color:#b9c0c8; }
+  .tab-uzka { max-width:760px; }
+  .posun { overflow-x:auto; }
+  .zprava-platby { font-size:12.5px; color:var(--muted); }
+
+  .lista { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:16px; }
+  .lista .vpravo { margin-left:auto; display:flex; gap:8px; }
+  .stav-vstupu { font-size:13px; }
+  .stav-vstupu .ceka { color:var(--warn); font-weight:600; }
+  .souhrn-sekce { display:flex; flex-wrap:wrap; border:1px solid var(--line); border-radius:8px; margin-top:14px; }
+  .souhrn-sekce > div { padding:12px 18px; min-width:150px; }
+  .souhrn-sekce > div + div { border-left:1px solid var(--line); }
+  .souhrn-sekce .popisek { font-size:12px; color:var(--muted); }
+  .souhrn-sekce .hodnota { font-size:19px; font-weight:650; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .souhrn-sekce .pod { font-size:12px; color:var(--muted); }
+  details { margin-top:14px; border-top:1px solid var(--line); }
+  details > summary { cursor:pointer; padding:10px 0; font-weight:650; font-size:15px; list-style-position:inside; }
+  details > summary .meta { font-weight:400; margin-left:6px; }
+  /* Doplatky a přeplatky: stejné sloupce pod sebou (Jiří 11. 12.). */
+  table.lide { table-layout:fixed; min-width:760px; }
+  table.lide col.c-trida { width:64px; }
+  table.lide col.c-kc { width:150px; }
+  table.lide col.c-upom { width:230px; }
+  table.lide td { overflow-wrap:anywhere; }
+  .doplatek { color:var(--bad); font-weight:600; }
+  .preplatek { color:var(--ok); font-weight:600; }
+  tr.zak { cursor:pointer; }
+  tr.zak:hover td, tr.zak.otevreny td { background:var(--soft); }
+  .jmeno-tl { background:none; border:0; padding:0; font:inherit; color:var(--ink); text-align:left; cursor:pointer; }
+  .jmeno-tl::before { content:"▸"; display:inline-block; width:14px; color:var(--muted); }
+  .jmeno-tl[aria-expanded=true]::before { content:"▾"; }
+  tr.detail-zaka > td { background:var(--soft); padding:4px 12px 16px 22px; }
+  .detail-mrizka { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:10px 24px; }
+  .detail-mrizka h3 { font-size:13px; margin:10px 0 6px; }
+  .detail-mrizka table { background:#fff; }
+  .detail-mrizka th, .detail-mrizka td { padding:4px 8px; }
+  .detail-mrizka tr.celkem td { font-weight:600; border-top:1px solid var(--muted); }
+  .bez-upominky { font-size:11.5px; color:var(--muted); font-weight:400; }
+  .odkaz-tl:disabled { opacity:.45; cursor:default; text-decoration:none; }
+  .bez-mailu { font-size:12.5px; color:var(--warn); font-weight:600; }
+
+  .upozorneni { border:1px solid #e3b38f; background:#fdf5ee; border-radius:8px; padding:12px 16px; margin-top:16px; }
+  .upozorneni p { margin:0 0 8px; }
+  .odkaz-slozky { max-width:760px; margin-top:20px; }
+  .odkaz-slozky .radek { display:flex; gap:10px; flex-wrap:wrap; align-items:end; }
+  .odkaz-slozky label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); flex:1 1 420px; }
+  .odkaz-slozky input { padding:6px 8px; border:1px solid #c3cad2; border-radius:6px; }
+
+  dialog { border:0; border-radius:8px; padding:0; max-width:560px; width:calc(100% - 24px); box-shadow:0 12px 40px rgba(20,28,36,.25); color:var(--ink); }
+  dialog::backdrop { background:rgba(20,28,36,.45); }
+  .okno-telo { padding:20px 24px; }
+  .okno-telo h2 { margin:0 0 8px; font-size:17px; }
+  .okno-akce { display:flex; gap:8px; justify-content:flex-end; margin-top:18px; }
+  .zpracovavam { padding:18px 0 6px; font-size:15px; }
+  .krok-behu { font-size:12.5px; color:var(--muted); min-height:1.4em; }
+  .vysledek td { padding:5px 8px; }
+  .varovani { margin-top:12px; padding:10px 12px; border-radius:6px; background:var(--warn-soft); color:var(--warn); font-size:13px; }
+  .varovani ul { margin:4px 0 0; padding-left:18px; }
+
+  .toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); margin:0; inset:auto auto 24px 50%; background:var(--ink); color:#fff; padding:9px 16px; border-radius:6px; font-size:13px; border:0; }
   .stav-stranky { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:#fff; color:var(--muted); font-size:15px; z-index:50; padding:24px; text-align:center; white-space:pre-wrap; }
   .stav-stranky.chyba { color:var(--bad); }
-  footer { color:var(--muted); font-size:12px; padding:0 28px 30px; max-width:860px; }
+  footer { max-width:1240px; margin:0 auto; padding:0 28px 30px; color:var(--muted); font-size:12px; display:flex; gap:16px; flex-wrap:wrap; }
+  footer a { color:var(--muted); }
+
+  /* karta zatřídění platby (podle makety) */
+  .karta-platby dl { display:grid; grid-template-columns:130px 1fr; gap:6px 14px; margin:14px 0 0; font-size:13.5px; }
+  .karta-platby dt { color:var(--muted); font-size:12.5px; }
+  .karta-platby dd { margin:0; }
+  .karta-platby .castka { font-size:22px; font-weight:650; font-variant-numeric:tabular-nums; }
+  .navrh { margin-top:14px; padding:10px 12px; border-radius:6px; background:var(--accent-soft); }
+  .navrh.bez { background:var(--warn-soft); }
+  .navrh b { display:block; font-size:14px; }
+  .navrh p { margin:4px 0 0; font-size:13px; color:#3c4650; }
+  .ctyri { display:grid; grid-template-columns:repeat(4, auto); justify-content:end; gap:8px; margin-top:18px; }
+  .ctyri .ved[aria-expanded=true] { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); font-weight:600; }
+  .rozbal { margin-top:14px; border-top:1px solid var(--line); padding-top:12px; display:grid; gap:10px; }
+  .rozbal label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted); }
+  .rozbal input[type=text], .rozbal textarea { padding:6px 8px; border:1px solid #c3cad2; border-radius:6px; background:#fff; font-size:14px; color:var(--ink); width:100%; }
+  .rozbal .dva { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .rozbal .tlac { display:flex; justify-content:flex-end; gap:8px; }
+  .poradi { font-size:12.5px; color:var(--muted); }
+  .chyba-pole { color:var(--bad); font-size:12.5px; min-height:1em; margin:0; }
+  .rozhodnuti-lista { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:4px 0 10px; }
+  .rozhodnuti-lista .meta { margin:0; }
+  tr.vybrano td { background:var(--accent-soft); }
+  .vyber-zak { font-size:13px; color:var(--accent); font-weight:600; }
+  .vyber-zak.neni { color:var(--warn); }
+  .odkaz-tl { background:none; border:0; padding:0; color:var(--muted); text-decoration:underline; cursor:pointer; font-size:12px; }
+  @media (max-width:720px) {
+    .karta-platby dl { grid-template-columns:84px minmax(0,1fr); }
+    .rozbal .dva { grid-template-columns:1fr; }
+    .ctyri { grid-template-columns:1fr 1fr; }
+    .appbar, .zalozky, main, footer { padding-left:14px; padding-right:14px; }
+    .souhrn-sekce > div { flex:1 1 50%; }
+    .souhrn-sekce > div + div { border-left:0; }
+  }
 </style>
 </head>
 <body>
 <div class="appbar">
   <div>
-    <h1>Cashka · obědy</h1>
-    <div class="meta" id="meta">Složka na OneDrivu, výpočet běží v tomhle prohlížeči.</div>
+    <h1>Cashka</h1>
+    <div class="meta" id="meta">Platby školy na účtu ČS</div>
   </div>
   <div class="vpravo"><span class="meta" id="uzivatel"></span><button class="ved male" type="button" id="odhlasit" hidden>Odhlásit</button></div>
 </div>
+<div class="zalozky-obal">
+  <nav class="zalozky" aria-label="Sekce">
+    <a href="#obedy" aria-current="page">Obědy<span class="poc" id="pocObedy"></span></a>
+  </nav>
+</div>
 
-<main>
-  <section id="vOdkaz" hidden>
+<main id="obsah" tabindex="-1">
+  <section class="odkaz-slozky" id="vOdkaz" hidden>
     <h2>Složka Cashky</h2>
-    <p class="popis">Vlož odkaz na složku Cashky (v OneDrivu u složky „Kopírovat odkaz“). Stránka si ho v tomhle prohlížeči zapamatuje.</p>
+    <p class="popis">Vlož odkaz na složku Cashky (v OneDrivu u složky „Kopírovat odkaz“). Stránka si ho zapamatuje.</p>
     <div class="radek">
       <label>Odkaz na složku<input type="url" id="odkaz" placeholder="https://gmvvcz-my.sharepoint.com/…" autocomplete="off"></label>
       <button class="hl" type="button" id="ulozOdkaz">Otevřít složku</button>
     </div>
-    <p class="zprava spatne" id="odkazChyba" role="alert"></p>
+    <p class="spatne" id="odkazChyba" role="alert"></p>
   </section>
 
-  <section id="vPrace" hidden>
-    <h2>Stav složky</h2>
-    <div class="preruseno" id="vPreruseno" hidden role="alert">
+  <section id="vObedy" hidden>
+    <div class="upozorneni" id="vPreruseno" hidden role="alert">
       <p id="prerusenoText"></p>
-      <button class="hl" type="button" id="vratit">Vrátit do stavu před během</button>
-      <p class="zprava" id="vratitZprava" role="status"></p>
-    </div>
-    <div class="karta">
-      <dl class="stav">
-        <dt>Složka</dt><dd><span id="sNazev"></span> <button class="ved male" type="button" id="obnovit">Obnovit</button> <button class="ved male" type="button" id="jinaSlozka">Jiná složka</button></dd>
-        <dt>Zapsané měsíce</dt><dd id="sZapsane"></dd>
-        <dt>Ke zpracování</dt><dd id="sAktualni"></dd>
-        <dt>Zámek</dt><dd><span id="sZamek"></span> <button class="ved male" type="button" id="prevzit" hidden>Převzít zámek</button></dd>
-        <dt>Program</dt><dd id="sProgram">načítá se…</dd>
-      </dl>
+      <button class="hl" type="button" id="vratit">Vrátit do stavu před zpracováním</button>
     </div>
 
-    <h2><span class="krok">1</span>Nahrát výpis a výkaz</h2>
-    <p class="popis">Bankovní výpis za měsíc (.xlsx z George) a výkaz od jídelny (.xls). Nahrají se do vstupy/aktualni, nic se nepřepíše.</p>
-    <div class="radek">
-      <label>Výpis z banky (.xlsx)<input type="file" id="fVypis" accept=".xlsx"></label>
-      <label>Výkaz jídelny (.xls)<input type="file" id="fVykaz" accept=".xls"></label>
-      <button class="ved" type="button" id="nahrat" disabled>Nahrát</button>
+    <div class="lista">
+      <button class="ved" type="button" id="nahratVypis">Nahrát výpis</button>
+      <button class="ved" type="button" id="nahratVykaz">Nahrát výkaz jídelny</button>
+      <button class="hl" type="button" id="zpracovat" hidden>Zpracovat</button>
+      <span class="stav-vstupu" id="stavVstupu" role="status"></span>
+      <div class="vpravo"><button class="ved" type="button" id="excel" disabled>Uložit do Excelu</button></div>
+      <input type="file" id="fVypis" accept=".xlsx" hidden>
+      <input type="file" id="fVykaz" accept=".xls" hidden>
     </div>
-    <p class="zprava" id="nahratZprava" role="status"></p>
 
-    <h2><span class="krok">2</span>Spustit měsíc obědů</h2>
-    <p class="popis">Spáruje platby, zapíše měsíc do stavu roku, vyrobí kartičky a koncepty mailů. Nic neodesílá. Vstupy se přesunou do archivu.</p>
-    <div class="radek">
-      <label>Měsíc<select id="mesic"></select></label>
-      <button class="hl" type="button" id="spustit" disabled>Spustit</button>
-      <span class="pozn" id="spustitProc" role="status"></span>
-    </div>
-    <p class="zprava" id="behZprava" role="status"></p>
-    <pre class="vystup" id="behVystup" hidden></pre>
-
-    <h2><span class="krok">3</span>Stáhnout výstupy</h2>
-    <p class="popis">Kartičky, koncepty mailů a tabulky měsíce jako jeden zip. Ve složce na OneDrivu zůstávají i tak.</p>
-    <table class="mesice" id="vystupy"></table>
-    <p class="zprava" id="vystupyZprava" role="status"></p>
+    <div id="data"><p class="nacitam">Načítám…</p></div>
   </section>
 </main>
 <footer>
-  <p id="rezim"></p>
-  <p id="verze"></p>
+  <span id="rezim"></span>
+  <span id="verze"></span>
+  <a href="./sprava.html">Správa složky</a>
 </footer>
-<div class="prubeh" id="prubeh" hidden role="status"></div>
+
+<dialog id="oknoPlatby" aria-labelledby="platbaNadpis">
+  <div class="okno-telo karta-platby" id="platbaTelo"></div>
+</dialog>
+<dialog id="okno" aria-labelledby="oknoNadpis">
+  <div class="okno-telo" id="oknoTelo"></div>
+</dialog>
+<div class="toast" id="toast" role="status" aria-live="polite" popover="manual"></div>
 <div class="stav-stranky" id="stavStranky" role="status">Načítám…</div>
 
-<script type="module" src="./app.js"></script>
+<script type="module" src="./cashka.js"></script>
 </body>
 </html>

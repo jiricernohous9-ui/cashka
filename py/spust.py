@@ -11,6 +11,7 @@ udělá.
 Spuštění:
     .venv/bin/python src/spust.py září
 """
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -261,6 +262,10 @@ def main(mesic: str | None = None) -> int:
 
     fronta_excel.uloz(vysledek.fronta, cil / f"fronta-{mesic}.xlsx",
                       zaci=sorted(evidence.zaci))
+    # Rozpis připsaných plateb po žácích (detail žáka na stránce Cashka).
+    # Dořešené platby sem nepatří, ty jsou ve frontě a v dopsano.json.
+    (cil / f"platby-{mesic}.json").write_text(
+        json.dumps(vysledek.prirazene, ensure_ascii=False, indent=1), encoding="utf-8")
 
     # Jména z jídelny, která nesedí na registr. Vypisují se do souboru,
     # ne na obrazovku: musí se s nimi něco udělat, protože za ty obědy
